@@ -69,8 +69,9 @@ service cloud.firestore {
     }
 
     function isProjectMember(projectId) {
-      let projDoc = get(/databases/$(database)/documents/projects/$(projectId));
-      return isAuthenticated() && projDoc.exists() && (
+      let projPath = /databases/$(database)/documents/projects/$(projectId);
+      let projDoc = get(projPath);
+      return isAuthenticated() && exists(projPath) && (
         projDoc.data.isOpen == true ||
         projDoc.data.ownerUid == request.auth.uid ||
         (projDoc.data.memberUids is list && request.auth.uid in projDoc.data.memberUids)
@@ -78,8 +79,9 @@ service cloud.firestore {
     }
 
     function isProjectAdminOrLead(projectId) {
-      let projDoc = get(/databases/$(database)/documents/projects/$(projectId));
-      return isAuthenticated() && projDoc.exists() && (
+      let projPath = /databases/$(database)/documents/projects/$(projectId);
+      let projDoc = get(projPath);
+      return isAuthenticated() && exists(projPath) && (
         projDoc.data.ownerUid == request.auth.uid ||
         (projDoc.data.roles is map &&
          request.auth.uid in projDoc.data.roles &&
