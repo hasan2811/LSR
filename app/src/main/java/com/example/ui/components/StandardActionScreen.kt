@@ -675,7 +675,7 @@ fun StickyBottomActionBar(
 // =========================================================================
 @Preview(name = "Light Mode", showBackground = true)
 @Composable
-private fun StandardActionScreenLightPreview() {
+fun StandardActionScreenLightPreview() {
     MyApplicationTheme(darkTheme = false) {
         StandardActionScreen()
     }
@@ -683,7 +683,7 @@ private fun StandardActionScreenLightPreview() {
 
 @Preview(name = "Dark Mode", showBackground = true)
 @Composable
-private fun StandardActionScreenDarkPreview() {
+fun StandardActionScreenDarkPreview() {
     MyApplicationTheme(darkTheme = true) {
         StandardActionScreen()
     }

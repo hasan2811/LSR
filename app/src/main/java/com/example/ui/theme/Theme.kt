@@ -14,7 +14,7 @@ import com.example.data.AppThemeMode
 
 private val DarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
-    onPrimary = Color(0xFF0A192F),
+    onPrimary = Color(0xFF022C22),
     background = DarkBg,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
@@ -37,7 +37,7 @@ private val LightColorScheme = lightColorScheme(
     onBackground = GeometricTextPrimary,
     surface = GeometricOnPrimary,
     onSurface = GeometricTextPrimary,
-    surfaceVariant = Color(0xFFEEF1FA),
+    surfaceVariant = Color(0xFFF1F5F9),
     onSurfaceVariant = GeometricTextSecondary,
     secondaryContainer = GeometricSecondaryContainer,
     onSecondaryContainer = GeometricOnSecondaryContainer,

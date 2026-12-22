@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -15,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -45,7 +48,7 @@ import com.example.BuildConfig
 import com.example.data.*
 import com.example.ui.SettingsSection
 import com.example.ui.components.HseBrandBadge
-import com.example.ui.components.HseBrandLogo
+import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.theme.*
 
 @Composable
@@ -96,9 +99,18 @@ fun SettingsScreen(
     onOpenChecklistManager: () -> Unit,
     onOpenAuthDialog: () -> Unit,
     onSignOut: () -> Unit,
+    onDeleteAccount: (
+        currentPassword: String?,
+        onSuccess: () -> Unit,
+        onRequiresReauth: (String) -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
+    eobsGatewayMode: EObsGatewayMode = EObsGatewayMode.CLOUDFLARE_SAAS,
+    onOpenEObsGateway: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     // Intercept system back button when inside any Settings sub-page
     BackHandler(enabled = currentSection != SettingsSection.HUB) {
@@ -152,7 +164,8 @@ fun SettingsScreen(
                     currentUser = currentUser,
                     onSaveProfile = onSaveProfile,
                     onOpenAuthDialog = onOpenAuthDialog,
-                    onSignOut = onSignOut
+                    onSignOut = onSignOut,
+                    onDeleteAccount = onDeleteAccount
                 )
             }
 
@@ -194,7 +207,9 @@ fun SettingsScreen(
                     onSaveCloudSettings = onSaveCloudSettings,
                     onTestGas = onTestGas,
                     onTestFirebase = onTestFirebase,
-                    onOpenGasGuide = onOpenGasGuide
+                    onOpenGasGuide = onOpenGasGuide,
+                    eobsGatewayMode = eobsGatewayMode,
+                    onOpenEObsGateway = onOpenEObsGateway
                 )
             }
 
@@ -231,7 +246,10 @@ fun SettingsScreen(
                 title = AppStrings.get("settings_about_title", language),
                 onBack = { onSelectSection(SettingsSection.HUB) }
             ) {
-                AboutSettingsContent(language = language)
+                AboutSettingsContent(
+                    language = language,
+                    onOpenPrivacyPolicy = { showPrivacyDialog = true }
+                )
             }
         }
     }
@@ -244,6 +262,13 @@ fun SettingsScreen(
                 showLanguageDialog = false
             },
             onDismiss = { showLanguageDialog = false }
+        )
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(
+            language = language,
+            onDismiss = { showPrivacyDialog = false }
         )
     }
 }
@@ -898,7 +923,9 @@ private fun CloudSettingsContent(
     onSaveCloudSettings: (scriptUrl: String, isGasEnabled: Boolean, firebaseUrl: String, isFirebaseEnabled: Boolean, publishGlobal: Boolean) -> Unit,
     onTestGas: () -> Unit,
     onTestFirebase: () -> Unit,
-    onOpenGasGuide: () -> Unit
+    onOpenGasGuide: () -> Unit,
+    eobsGatewayMode: EObsGatewayMode = EObsGatewayMode.CLOUDFLARE_SAAS,
+    onOpenEObsGateway: () -> Unit = {}
 ) {
     val isId = language == AppLanguage.ID
     var inputScriptUrl by remember(scriptUrl) { mutableStateOf(scriptUrl) }
@@ -1310,6 +1337,58 @@ private fun CloudSettingsContent(
         }
     }
 
+    // e.Obs Dual-Gateway Shortcut Card
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Default.Visibility, contentDescription = null, tint = BrandEmerald)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = AppStrings.get("eobs_gateway_title", language),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (eobsGatewayMode == EObsGatewayMode.CLOUDFLARE_SAAS)
+                            AppStrings.get("eobs_gateway_cf", language)
+                        else
+                            AppStrings.get("eobs_gateway_gas", language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandEmerald,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            FilledTonalButton(
+                onClick = onOpenEObsGateway,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = BrandEmerald.copy(alpha = 0.14f),
+                    contentColor = BrandEmerald
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isId) "Buka & Ubah Gateway e.Obs" else "Open & Switch e.Obs Gateway",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
     Button(
         onClick = {
             onSaveCloudSettings(inputScriptUrl, inputGasEnabled, inputFirebaseUrl, inputFirebaseEnabled, publishGlobal)
@@ -1427,15 +1506,128 @@ private fun SupportSettingsContent(
     val context = LocalContext.current
     val isId = language == AppLanguage.ID
     var copiedDiagnostics by remember { mutableStateOf(false) }
+    var feedbackCategory by remember { mutableStateOf(if (isId) "Masukan & Saran" else "Feedback") }
+    var feedbackMessage by remember { mutableStateOf("") }
+
+    val supportCategories = if (isId) {
+        listOf("Masukan & Saran", "Bug / Error", "Kendala Sync / Akun", "Lainnya")
+    } else {
+        listOf("Feedback", "Bug / Error", "Sync / Account Issue", "Other")
+    }
 
     val diagnosticsText = remember(currentUser, activeProject) {
         buildString {
-            appendLine("HSE LSR Inspector Diagnostics")
+            appendLine("HSSE.Tech Diagnostics")
             appendLine("App Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Package: ${BuildConfig.APPLICATION_ID}")
-            appendLine("Firebase Project: lowerzakum-482af")
-            appendLine("Workspace: ${activeProject?.name ?: "None"} (${activeProject?.id ?: "-"})")
-            appendLine("User UID: ${currentUser?.uid ?: "Offline/Guest"}")
+            appendLine("Workspace: ${activeProject?.name ?: "Default"} (${activeProject?.id ?: "-"})")
+            appendLine("User: ${currentUser?.displayName ?: "-"} (${currentUser?.email ?: "Guest"})")
+        }
+    }
+
+    SettingsGroupHeader(title = AppStrings.get("support_feedback_title", language))
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = BrandEmerald.copy(alpha = 0.14f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.SupportAgent, contentDescription = null, tint = BrandEmerald, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Column {
+                    Text(
+                        text = if (isId) "Direct Support WhatsApp" else "Direct WhatsApp Support",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "WA: +62 813-6630-3014",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandEmerald,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                supportCategories.forEach { cat ->
+                    val selected = feedbackCategory == cat
+                    FilterChip(
+                        selected = selected,
+                        onClick = { feedbackCategory = cat },
+                        label = { Text(cat, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BrandEmerald.copy(alpha = 0.16f),
+                            selectedLabelColor = BrandEmerald
+                        )
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = feedbackMessage,
+                onValueChange = { feedbackMessage = it },
+                placeholder = { Text(AppStrings.get("support_feedback_hint", language), fontSize = 13.sp) },
+                minLines = 3,
+                maxLines = 6,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    val userLine = "${currentUser?.displayName?.ifBlank { "User" } ?: "User"} (${currentUser?.company?.ifBlank { "-" } ?: "-"})"
+                    val bodyText = feedbackMessage.trim().ifBlank {
+                        if (isId) "Halo Support HSSE.Tech, saya ingin menyampaikan masukan/bantuan."
+                        else "Hello HSSE.Tech Support, I would like to share feedback/assistance."
+                    }
+                    val fullWaMessage = buildString {
+                        appendLine("*[HSSE.Tech Support - $feedbackCategory]*")
+                        appendLine("User: $userLine")
+                        appendLine("Email: ${currentUser?.email ?: "-"}")
+                        appendLine("App: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        appendLine("Workspace: ${activeProject?.name ?: "Default"}")
+                        appendLine()
+                        appendLine(bodyText)
+                    }
+                    val waUri = "https://wa.me/6281366303014?text=${Uri.encode(fullWaMessage)}".toUri()
+                    val intent = Intent(Intent.ACTION_VIEW, waUri)
+                    runCatching { context.startActivity(intent) }
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BrandEmerald),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = AppStrings.get("support_wa_btn", language),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
         }
     }
 
@@ -1477,7 +1669,7 @@ private fun SupportSettingsContent(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = if (isId) "IOGP Report 459 & OSHA 1910/1926" else "IOGP Report 459 & OSHA 1910/1926",
+                text = "IOGP Report 459 & OSHA 1910/1926",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = SafetyBlue
@@ -1492,33 +1684,13 @@ private fun SupportSettingsContent(
             )
         }
     }
-
-    Button(
-        onClick = {
-            val intent = Intent(Intent.ACTION_SENDTO).apply {
-                data = "mailto:hse-support@lowerzakum.com".toUri()
-                putExtra(Intent.EXTRA_SUBJECT, "HSE LSR Inspector Support (v${BuildConfig.VERSION_NAME})")
-                putExtra(Intent.EXTRA_TEXT, diagnosticsText)
-            }
-            runCatching { context.startActivity(Intent.createChooser(intent, if (isId) "Hubungi Dukungan HSE" else "Contact HSE Support")) }
-        },
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-    ) {
-        Icon(Icons.Default.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (isId) "Hubungi Tim Dukungan HSE" else "Contact HSE Support Team",
-            fontWeight = FontWeight.Bold
-        )
-    }
 }
 
 @Composable
-private fun AboutSettingsContent(language: AppLanguage) {
+private fun AboutSettingsContent(
+    language: AppLanguage,
+    onOpenPrivacyPolicy: () -> Unit = {}
+) {
     val isId = language == AppLanguage.ID
 
     Card(
@@ -1533,23 +1705,30 @@ private fun AboutSettingsContent(language: AppLanguage) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            HseBrandLogo(size = 64.dp)
+            HseBrandBadge(containerSize = 68.dp, logoSize = 44.dp)
             Text(
-                text = "HSE LSR Inspector",
+                text = "HSSE.Tech — E.OBS & LSR",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White
             )
-            HseBrandBadge()
             Text(
-                text = if (isId) "Versi ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})" else "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                text = if (isId) "Versi ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • © 2025 HSSE.Tech" else "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • © 2025 HSSE.Tech",
                 style = MaterialTheme.typography.labelLarge,
-                color = Color(0xFF93C5FD)
+                color = BrandEmeraldLight
             )
         }
     }
 
     SettingsGroupCard {
+        SettingsMenuItem(
+            icon = Icons.Outlined.PrivacyTip,
+            iconTint = SafetyBlue,
+            title = AppStrings.get("privacy_policy_title", language),
+            subtitle = AppStrings.get("privacy_policy_desc", language),
+            onClick = onOpenPrivacyPolicy
+        )
+        SettingsDivider()
         AboutDetailRow(label = "Application ID", value = BuildConfig.APPLICATION_ID)
         SettingsDivider()
         AboutDetailRow(label = "Firebase Project", value = "lowerzakum-482af")

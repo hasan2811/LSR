@@ -1,82 +1,68 @@
-# Permissions, Authority & Security Matrix
+# Permissions, Authority & Anti-Manipulation Security Matrix
 
 ## Overview
-Aplikasi **HSE LSR Inspector** beroperasi pada lingkungan industri dengan regulasi ketat (*Oil & Gas, Petrochemical, Mining*). Dokumen ini menguraikan model otoritas berbasis peran (**Role-Based Access Control / RBAC**), aturan keamanan Cloud Firestore, perizinan runtime Android, dan integritas data audit.
+**HSSE.Tech (`e.Obs` & `LSR`)** beroperasi pada lingkungan industri berisiko tinggi (*Oil & Gas, Petrochemical, Mining*). Dokumen ini menguraikan **Arsitektur Anti-Manipulasi 3 Lapis**, model otorisasi berbasis peran (**RBAC + Segregation of Duties**), aturan keamanan Cloud Firestore, perizinan runtime Android (*Least Privilege*), dan keamanan keystore.
 
 ---
 
-## 1. Role-Based Access Control (RBAC) & Authority Matrix
+## 1. Arsitektur Anti-Manipulasi & Auditability (3 Lapis Pertahanan)
 
-Setiap pengguna yang login dipetakan ke profil kerja terverifikasi. Otoritas tindakan audit diatur berdasarkan matriks berikut:
+| Lapis Pertahanan | Mekanisme Teknis | Implementasi Kode |
+| :--- | :--- | :--- |
+| **Lapis 1: Input Lapangan** | • **Live In-App CameraX Only** (`1.5.0`) — unggahan galeri (`PickVisualMedia`) & kamera eksternal (`TakePicture`) **dihapus total**.<br>• **Anti-Fake GPS**: Blokir shutter kamera & dialog submit jika `location.isMock` / `isFromMockProvider` atau GPS tidak tersedia.<br>• **Permanent Pixel Watermark + EXIF**: Stempel `HSSE.Tech | recordId | status | entryFlag`, `CAP/SAT` UTC, `Lat/Lng ±Acc` di atas piksel JPEG + tag EXIF.<br>• **Anti-Backdate Time Rules**: `capturedAt` & `gpsTime` *read-only* (picker tanggal manual dihapus); pelaporan terlambat wajib lewat toggle **`LATE ENTRY`** (`incidentDate`, `lateEntryReason`) tanpa mengubah `capturedAt`. | `CameraXCaptureDialog.kt`, `LocationGuard.kt`, `EvidencePhotoHelper.kt`, `EObsScreen.kt`, `FindingDetailScreen.kt`, `LsrInspectionApp.kt` |
+| **Lapis 2: Transmisi & Penyimpanan Lokal** | • **Android Keystore AES-256-GCM**: Enkripsi token sesi, API key, & `AuditLedgerEvent.encryptedPayload` (StrongBox + TEE fallback).<br>• **Private Vault Terisolasi**: Foto disimpan hanya di `context.filesDir/evidence_vault/`.<br>• **HTTPS-Only TLS 1.3 + HMAC-SHA256**: `cleartextTrafficPermitted="false"`, menolak semua `http://`, menyertakan `X-Signature` & `X-Request-Timestamp`.<br>• **Strict Append-Only**: Seluruh fungsi hapus (`deleteFinding`, `deleteEObs*`, eviksi temuan `CLOSED`) **dihapus total**. | `SecurityVault.kt`, `SecurityNetworkClient.kt`, `network_security_config.xml`, `LsrDao.kt`, `SyncWorker.kt` (`CacheEvictionWorker`) |
+| **Lapis 3: Database & Audit** | • **`photo_sha256` + SHA-256 Hash Chaining**: Rantai `GENESIS_HASH -> prevHash -> recordHash` terstandar untuk `e.Obs` & `LSR`.<br>• **Immutable Audit Ledger**: Room v8 (`audit_ledger_events`), Firestore `audit_ledger`, & GAS v4.0 (`Audit_Ledger`, tolak `APPEND_ONLY_VIOLATION`).<br>• **End-to-End `Verify Integrity`**: Verifikasi ulang hash, keterhubungan rantai, drift GPS/Server, & `photo_sha256` dengan status **`VERIFIED / AUDITABLE`** vs **`TAMPERED`**. | `AntiTamperCrypto.kt`, `AppDatabase.kt` (v8), `IntegrityVerifierScreen.kt`, `GoogleAppsScriptSnippet.kt` |
+
+---
+
+## 2. Role-Based Access Control (RBAC) & Segregation of Duties (SoD)
 
 | Peran (Role) | Deskripsi Personil | Cakupan Izin & Otoritas |
 | :--- | :--- | :--- |
-| **HSSE Operations Lead** | Pimpinan operasi HSE proyek | **Full Authority**: Mengelola semua proyek workspace (`lowerzakum-482af`), membuat/menutup temuan, verifikasi & rating akhir (*Sign-off*), dan mengonfigurasi konektor cloud di `Settings -> Cloud & Workspace`. |
-| **Lead HSE Inspector** | Auditor keselamatan utama | **Audit Lead**: Menjalankan inspeksi penuh 42 rules, mencatat temuan deviasi K3, menugaskan PIC, menyimpan draf, dan mengirimkan laporan. |
-| **Rig / Field Supervisor** | Pengawas mekanikal, elektrikal, & operasi lapangan | **Field Supervisor**: Mengakses audit di areanya, melihat temuan terbuka (*Open Findings*), menambahkan catatan tindakan perbaikan, dan mengajukan penutupan temuan (*IN_REVIEW*). |
-| **Specialist Inspector** | Inspektur spesialis (*Working at Height, Confined Space, Lifting*) | **Category Specialist**: Memilih modul LSR spesifik sesuai aktivitas kerja dan menandai kepatuhan sub-kategori. |
-| **Contractor Field PIC** | Penanggung jawab perbaikan dari kontraktor | **Remediation PIC**: Melihat temuan yang ditugaskan kepadanya, mengunggah catatan bukti tindakan korektif untuk direview auditor. **Dilarang** memverifikasi/menutup, membuka kembali, mengganti PIC, atau menghapus temuan. |
+| **HSSE Operations Lead / Admin** | Pimpinan operasi HSE proyek | **Audit & Governance Lead**: Mengelola workspace (`lowerzakum-482af`), verifikasi & rating akhir (*Sign-off*), audit rantai hash (`Verify Integrity`), dan konfigurasi cloud HTTPS (`Settings -> Cloud Sync & Gateway`). |
+| **Lead HSE Inspector** | Auditor keselamatan utama | **Audit Lead**: Menjalankan inspeksi 42 rules & observasi `e.Obs` (via CameraX + Verified GPS), menugaskan PIC, dan memverifikasi temuan pihak lain. |
+| **Rig / Field Supervisor / Specialist** | Pengawas mekanikal, elektrikal, & operasi | **Field Supervisor**: Melihat temuan terbuka di areanya, memantau feed & tracker, dan menindaklanjuti perbaikan lapangan. |
+| **Contractor Field PIC** | Penanggung jawab perbaikan dari kontraktor | **Remediation PIC**: Mengajukan bukti tindakan korektif via CameraX Vault (`ACTION_SUBMITTED`). **Dilarang** memverifikasi/menutup, membuka kembali, atau mengganti PIC. |
 
-### Segregation of Duties (SoD) — Penegakan Ganda (UI + Backend)
-- **Client Enforcement ([`LsrViewModel.canManageOrVerifyFinding`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt))**: Aksi *Assign/Ganti PIC*, *Verify & Close*, *Reopen*, dan *Delete Finding* hanya diizinkan untuk peran berwenang (`HSSE Operations Lead`, `Lead HSE Inspector`, `Auditor`, `Supervisor`, `Inspector`, `Officer`, `Admin`) **dan** ditolak bila email pengguna sama dengan `assignedPicEmail` pada temuan terkait. [`FindingDetailScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/FindingDetailScreen.kt) otomatis menyembunyikan tombol sensitif dan menampilkan banner info SoD.
-- **Backend Enforcement ([`firestore.rules`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.rules))**: Fungsi `isNotSelfPicClosure()` memblokir perubahan `status == 'CLOSED'` oleh UID atau email yang sama dengan PIC yang ditugaskan, sedangkan penghapusan (`delete`) inspeksi maupun temuan dikunci ketat oleh `isProjectAdminOrLead(projectId)`.
+### Segregation of Duties (SoD) & Append-Only Rule
+- **Client Enforcement ([`LsrViewModel.canManageOrVerifyFinding`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt))**: Aksi *Assign/Ganti PIC*, *Verify & Close*, dan *Reopen* hanya diizinkan untuk peran berwenang **dan** ditolak bila email pengguna sama dengan `assignedPicEmail`. [`FindingDetailScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/FindingDetailScreen.kt) menampilkan badge **`APPEND-ONLY`** serta menyembunyikan aksi sensitif bagi self-PIC.
+- **Zero Deletion Policy**: Baik auditor, PIC, maupun admin **tidak memiliki tombol atau query hapus** terhadap temuan LSR, observasi `e.Obs`, atau `AuditLedgerEvent`.
+- **Backend Enforcement ([`firestore.rules`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.rules))**: `isNotSelfPicClosure()` memblokir penutupan (`status == 'CLOSED'`) oleh UID/email PIC yang ditugaskan.
 
 ---
 
-## 2. Aturan Keamanan Cloud Firestore (*Security Rules*)
+## 3. Aturan Keamanan Cloud Firestore (*Security Rules*)
 
-Prototipe aturan keamanan lengkap dikelola di [`firestore.rules`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.rules) menggunakan **Validator Function Pattern** (validasi tipe data, allowlist field schema, batas panjang string, serta proteksi keanggotaan proyek dan field immutable `ownerUid`/`createdAt`):
-
-- **`users/{userId}`**: Baca untuk pengguna terautentikasi (dibutuhkan untuk resolusi daftar tim & pemilihan PIC), tulis hanya oleh pemilik `request.auth.uid == userId` melalui `isValidUserWrite()`. *(Catatan: tinjau isolasi PII sebelum rilis publik skala luas).*
+Prototipe aturan keamanan dikelola di [`firestore.rules`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.rules) menggunakan **Validator Function Pattern**:
+- **`users/{userId}`**: Baca untuk pengguna terautentikasi; tulis hanya oleh pemilik `request.auth.uid == userId` (`aiEnabled` immutable).
 - **`projects/{projectId}`**: Baca/buat untuk pengguna terautentikasi; update/hapus dibatasi untuk `ownerUid` atau `memberUids`.
-- **`projects/{projectId}/inspections/{inspectionId}`**: Baca/tulis untuk anggota proyek (`isProjectMember`) dengan validasi skema `isValidInspectionWrite()`; hapus hanya untuk `isProjectAdminOrLead(projectId)`.
-- **`projects/{projectId}/findings/{findingId}`**: Akses dibatasi untuk anggota proyek (`isProjectMember`) dengan validasi skema `isValidFindingWrite()` (termasuk `actionEvidenceNotes`, `reopenReason`, `ruleId`), penegakan `isNotSelfPicClosure()` saat penutupan, dan hapus khusus `isProjectAdminOrLead(projectId)`.
-- **`projects/{projectId}/action_logs/{logId}`**: Bersifat *append-only* (`allow update, delete: if false`) untuk menjaga keutuhan jejak audit hukum.
-- **`projects/{projectId}/notifications/{notificationId}`**: Pengiriman tugas, chat, dan pengingat lintas pengguna dalam proyek yang sama (`isValidNotificationWrite()`).
-- **`system/config` & `system/ping`**: `system/config` dapat dibaca publik untuk bootstrap URL GAS di layar login, namun penulisan dikunci khusus token dengan custom claim **`request.auth.token.admin == true`**. `system/ping` hanya untuk pengguna terautentikasi (`ping`, `user`).
+- **`projects/{projectId}/inspections/{inspectionId}`**: Baca/tulis untuk anggota proyek (`isProjectMember`).
+- **`projects/{projectId}/findings/{findingId}`**: Validasi skema `isValidFindingWrite()` + penegakan `isNotSelfPicClosure()`.
+- **`projects/{projectId}/action_logs/{logId}`**: *Append-only* (`allow update, delete: if false`).
+- **`projects/{projectId}/audit_ledger/{eventId}`** *(target deploy produksi)*: *Append-only* (`allow create: if isProjectMember(projectId); allow update, delete: if false`).
+- **`projects/{projectId}/notifications/{notificationId}`**: Pengiriman tugas, chat, dan pengingat lintas pengguna (`isValidNotificationWrite()`).
+- **`system/config` & `system/ping`**: `system/config` baca publik untuk bootstrap login, tulis khusus token **`request.auth.token.admin == true`**.
 
 ---
 
-## 3. Izin Runtime Android (*Android Manifest & Runtime Permissions*)
+## 4. Izin Runtime Android (*Least Privilege*)
 
-Aplikasi meminta izin seminimal mungkin (*Least Privilege Principle*):
+Sesuai [`AndroidManifest.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/AndroidManifest.xml), izin galeri (`READ_MEDIA_IMAGES`) telah **dihapus total**. Izin aktif saat ini:
 
 | Izin Android | Tujuan & Penggunaan | Waktu Permintaan |
 | :--- | :--- | :--- |
-| `android.permission.INTERNET` | Menghubungi Firebase Auth, Firestore, FCM, Storage, dan Google Apps Script. | Diberikan otomatis saat instalasi. |
-| `android.permission.ACCESS_NETWORK_STATE` | Mendeteksi ketersediaan koneksi internet untuk `WorkManager` outbox sync. | Diberikan otomatis saat instalasi. |
-| `android.permission.POST_NOTIFICATIONS` *(Android 13+)* | Menampilkan push notification FCM tugas PIC, chat langsung, dan pengingat. | Runtime prompt saat pengguna login. |
-| `android.permission.CAMERA` *(Opsional)* | Mengambil foto bukti deviasi K3 langsung di lapangan via `FileProvider`. | Runtime prompt saat membuka fitur kamera. |
-| `android.permission.READ_MEDIA_IMAGES` *(Opsional)* | Mengunggah foto bukti dari galeri perangkat (Android 13+). | Runtime prompt saat memilih file lampiran. |
+| `android.permission.INTERNET` | Menghubungi Firebase, Cloudflare SaaS, & GAS v4.0 melalui HTTPS TLS 1.3. | Otomatis saat instalasi. |
+| `android.permission.ACCESS_NETWORK_STATE` | Mendeteksi konektivitas jaringan untuk `WorkManager` outbox sync (`SyncWorker`). | Otomatis saat instalasi. |
+| `android.permission.POST_NOTIFICATIONS` *(Android 13+)* | Menampilkan push notification FCM tugas PIC, chat, pengingat, & draft reminder. | Runtime prompt saat login. |
+| `android.permission.CAMERA` | Mengambil foto bukti langsung via **CameraX** (`CameraXCaptureDialog`). | Runtime prompt saat membuka kamera vault. |
+| `android.permission.ACCESS_FINE_LOCATION` & `ACCESS_COARSE_LOCATION` | Validasi posisi GPS nyata (`LocationGuard`), deteksi Mock Location, & stamping koordinat/waktu satelit. | Runtime prompt saat membuka kamera vault / submit laporan. |
 
 ---
 
-## 4. Keamanan Keystore & Tanda Tangan Digital (*Signing Config*)
+## 5. Keamanan Keystore, Backup Exclusion & Kebersihan Repository
 
-Konfigurasi build Android memisahkan secara ketat lingkungan pengembangan lokal dan rilis produksi:
-
-1. **Lingkungan Debug Lokal (`debugConfig`)**:
-   - Menggunakan `debug.keystore` lokal yang di-ignore oleh `.gitignore`.
-2. **Lingkungan Rilis Produksi (`release`)**:
-   - Mengambil kredensial signing dari Environment Variables sistem (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`).
-   - Sertifikat produksi (`*.jks`, `*.keystore`, `*.p12`) dan `.env` selalu diblokir di `.gitignore`.
-
----
-
-## 5. Kebersihan Repository, Backup Exclusion & Proteksi Kredensial
-
-- [`MainActivity.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/MainActivity.kt) **tidak menyimpan hardcoded API key**; inisialisasi Firebase ditangani otomatis oleh `com.google.gms.google-services` dari `app/google-services.json` lokal.
-- [`.gitignore`](file:///Users/rullyberiandi/StudioProjects/LSR/.gitignore) memblokir seluruh `google-services.json`, `*-firebase-adminsdk-*.json`, `.env`, `local.properties`, dan file keystore agar push GitHub tetap bersih.
-- **Zero-Passwordless Login & Anti-Brute-Force**: [`LoginGateScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/LoginGateScreen.kt) mewajibkan verifikasi kata sandi pada setiap login (pemilihan akun dari tab `Akun Terdaftar` hanya mengisi kolom email). Pembukaan kunci *Setup Database Apps Script* dilindungi verifikasi SHA-256 dan lockout **30 detik** setelah **5 kali** kegagalan berturut-turut.
-- **Proteksi Backup & Transfer Perangkat**: [`backup_rules.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/res/xml/backup_rules.xml) dan [`data_extraction_rules.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/res/xml/data_extraction_rules.xml) mengecualikan `lsr_auth_prefs.xml` dan `lsr_prefs.xml` dari Auto Backup dan Cloud Device Transfer.
-- **Perlindungan Ekspor CSV & Google Sheets**: [`ReportExporter.csvEscape`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/ReportExporter.kt) dan `sanitizeSheetText()` pada `Code.gs` menetralkan karakter awal formula (`=`, `+`, `-`, `@`, `\t`, `\r`) dengan prefix `'`.
-- **Token Opsional Google Apps Script (`APP_API_TOKEN`)**: Jika `APP_API_TOKEN` diset pada Script Properties Google Apps Script, `doGet` dan `doPost` wajib menyertakan token yang cocok (`?token=...` atau `data.appToken`).
-
----
-
-## 6. Integritas Data & Anti-Tamper Audit Trail
-
-Untuk memenuhi standar pembuktian hukum dan audit investigasi insiden (*Incident Investigation*):
-- **Timestamp ISO-8601 Permanen**: Setiap sesi audit dan temuan dicatat dengan waktu epoch milidetik lokal serta waktu server cloud.
-- **Identitas Inspektur Terikat UID**: Temuan deviasi K3 menyematkan UID autentikasi, nama, dan alamat email inspektur penemu secara permanen.
-- **ACID Transactions, Safe Cache Eviction & Anti-Double-Submit**: Perubahan state draf aktif diisolasi dalam transaksi Room v6 lokal (`MIGRATION_4_5`, `MIGRATION_5_6`), [`CacheEvictionWorker`](class://com.example.data.CacheEvictionWorker) hanya memangkas temuan berstatus `CLOSED` yang sudah tersinkronisasi (`isSafeToEvictFinding`) serta melindungi foto bukti aktif/belum sinkron, dan `submitReport()` dilindungi guard `_isSubmitting` untuk mencegah pengiriman ganda.
+1. **Signing Config**: `debugConfig` memakai `debug.keystore` lokal (ignored `.gitignore`); `release` membaca `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` dari Environment Variables.
+2. **Android Keystore at Rest (`SecurityVault`)**: Kunci `hsse_tech_aes256_gcm_master_v1` disimpan di hardware Keystore (StrongBox bila tersedia, fallback TEE) untuk mengenkripsi pref sensitif & `AuditLedgerEvent.encryptedPayload`.
+3. **Cleartext Blocked**: [`network_security_config.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/res/xml/network_security_config.xml) menetapkan `cleartextTrafficPermitted="false"`.
+4. **Backup & Transfer Exclusion**: [`backup_rules.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/res/xml/backup_rules.xml) dan [`data_extraction_rules.xml`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/res/xml/data_extraction_rules.xml) mengecualikan `lsr_auth_prefs.xml` dan `lsr_prefs.xml`.
+5. **Credential Hygiene & Anti-Injection**: [`.gitignore`](file:///Users/rullyberiandi/StudioProjects/LSR/.gitignore) memblokir `google-services.json`, `.env`, `local.properties`, dan `*.jks`; [`ReportExporter.csvEscape`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/ReportExporter.kt) dan `sanitizeSheetText()` menetralkan payload formula CSV/Sheets (`=`, `+`, `-`, `@`, `\t`, `\r`).

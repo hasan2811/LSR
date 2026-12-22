@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -26,22 +25,23 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.BrandEmeraldBorder
 import com.example.ui.theme.MyApplicationTheme
 
 /**
- * HSE / LSR Brand Logo Component
+ * HSSE Tech Brand Logo Component (e.Obs & LSR)
  *
- * Features the memorable minimalist design requested:
- * - Top: Construction Safety Helmet (Hard Hat) with 3 dome segments & visor brim
- * - Bottom: Precision Industrial Cogwheel / Half-Gear
- * - Monochrome / Single Theme Color: Follows MaterialTheme.colorScheme.primary
+ * Dual-tone design from HSSE Tech / e.Obs:
+ * - Top: Construction Safety Helmet (Hard Hat) in Emerald (#059669)
+ * - Bottom: Industrial Cogwheel / Half-Gear in Charcoal (#262626)
+ * - Wrapped on crisp white badge surface when displayed via HseBrandBadge
  */
 @Composable
 fun HseBrandLogo(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    tint: Color = MaterialTheme.colorScheme.primary,
-    contentDescription: String? = "HSE LSR Inspector Logo"
+    tint: Color = Color.Unspecified,
+    contentDescription: String? = "HSSE Tech Logo"
 ) {
     Icon(
         painter = painterResource(id = R.drawable.ic_hse_logo),
@@ -52,47 +52,49 @@ fun HseBrandLogo(
 }
 
 /**
- * Elevated Brand Badge with Container Surface:
- * Perfect for App Bars, Hero Banners, and Splash/Login screens.
+ * Elevated Brand Badge with clean HSSE Tech surface & subtle emerald frame.
  */
 @Composable
 fun HseBrandBadge(
     modifier: Modifier = Modifier,
-    logoSize: Dp = 32.dp,
+    logoSize: Dp = 30.dp,
     containerSize: Dp = 48.dp,
-    badgeShape: RoundedCornerShape = RoundedCornerShape(12.dp),
-    backgroundColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    logoTint: Color = MaterialTheme.colorScheme.primary
+    badgeShape: RoundedCornerShape = RoundedCornerShape(14.dp),
+    backgroundColor: Color = Color.White,
+    borderColor: Color = BrandEmeraldBorder,
+    logoTint: Color = Color.Unspecified
 ) {
-    Box(
-        modifier = modifier
-            .size(containerSize)
-            .clip(badgeShape)
-            .background(backgroundColor),
-        contentAlignment = Alignment.Center
+    Surface(
+        modifier = modifier.size(containerSize),
+        shape = badgeShape,
+        color = backgroundColor,
+        border = BorderStroke(1.5.dp, borderColor),
+        shadowElevation = 2.dp
     ) {
-        HseBrandLogo(
-            size = logoSize,
-            tint = logoTint,
-            contentDescription = null
-        )
+        Box(contentAlignment = Alignment.Center) {
+            HseBrandLogo(
+                size = logoSize,
+                tint = logoTint,
+                contentDescription = null
+            )
+        }
     }
 }
 
 /**
- * Full Brand Header Row with Logo Badge + App Title Typography
+ * Full Brand Header Row with Logo Badge + HSSE Tech Title Typography
  */
 @Composable
 fun HseBrandHeader(
     modifier: Modifier = Modifier,
-    title: String = "LSR INSPECTOR",
-    subtitle: String = "Life-Saving Rules Safety Assurance",
+    title: String = "HSSE TECH",
+    subtitle: String = "e.Obs & LSR Smart Assurance",
     onPrimaryContainer: Boolean = false
 ) {
     val titleColor = if (onPrimaryContainer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     val subtitleColor = if (onPrimaryContainer) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-    val badgeBg = if (onPrimaryContainer) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer
-    val badgeTint = if (onPrimaryContainer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+    val badgeBg = if (onPrimaryContainer) Color.White else Color.White
+    val badgeBorder = if (onPrimaryContainer) Color.White.copy(alpha = 0.4f) else BrandEmeraldBorder
 
     Row(
         modifier = modifier,
@@ -102,7 +104,7 @@ fun HseBrandHeader(
             containerSize = 48.dp,
             logoSize = 32.dp,
             backgroundColor = badgeBg,
-            logoTint = badgeTint
+            borderColor = badgeBorder
         )
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -128,7 +130,7 @@ fun HseBrandHeader(
 
 @Preview(showBackground = true)
 @Composable
-private fun HseBrandLogoPreview() {
+fun HseBrandLogoPreview() {
     MyApplicationTheme {
         Surface(modifier = Modifier.padding(16.dp)) {
             androidx.compose.foundation.layout.Column(

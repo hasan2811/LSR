@@ -184,7 +184,7 @@ service cloud.firestore {
         (!('aiEnabled' in request.resource.data) || request.resource.data.aiEnabled == false);
       allow update: if isOwner(userId) && isValidUserWrite(userId) &&
         (!('aiEnabled' in request.resource.data) || request.resource.data.aiEnabled == resource.data.aiEnabled);
-      allow delete: if false;
+      allow delete: if isOwner(userId);
     }
 
     // Projects: members can read, owner or members can update metadata (ownerUid immutable)

@@ -74,9 +74,10 @@ fun FeedScreen(
     isCloudSyncing: Boolean = false,
     lastCloudSyncAt: Long = 0L,
     pagedFeedState: PagedFeedUiState = PagedFeedUiState(),
+    initialSubTab: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    var activeSubTab by remember { mutableIntStateOf(0) } // 0: Notifications & Alerts, 1: Audit Summaries
+    var activeSubTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab) } // 0: Notifications & Alerts, 1: Audit Summaries
     var searchQuery by remember { mutableStateOf("") }
     var notifFilter by remember { mutableStateOf("ALL") } // ALL, UNREAD, ASSIGNMENT, CRITICAL, CLOSED, REMINDER
     var auditFilter by remember { mutableStateOf("ALL") } // ALL, LOW_SCORE, UNSYNCED, MINE

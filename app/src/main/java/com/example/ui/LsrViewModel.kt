@@ -6,7 +6,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.security.AntiTamperCrypto
+import com.example.security.IntegrityAuditReport
+import com.example.security.LocationCheckResult
+import com.example.security.LocationGuard
+import com.example.security.SecurityNetworkClient
+import com.example.security.SecurityVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -15,9 +22,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.UUID
 
 enum class AppNavTab {
-    DASHBOARD, FEED, FINDINGS, SETTINGS
+    FEED, DASHBOARD, LSR_RECAP, TRACKER, INTEGRITY, EOBS, FINDINGS, SETTINGS
+}
+
+enum class FeedModule {
+    LSR, EOBS
 }
 
 enum class SettingsSection {
@@ -46,8 +58,10 @@ data class PagedFeedUiState(
 class LsrViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sharedPrefs = application.getSharedPreferences("lsr_prefs", Context.MODE_PRIVATE)
+    private val authPrefs = application.getSharedPreferences("lsr_auth_prefs", Context.MODE_PRIVATE)
     private val database = AppDatabase.getDatabase(application)
     private val repository = LsrRepository(database.lsrDao())
+    private val eobsRepository = EObsRepository(database.lsrDao())
     val checklistStore = CustomChecklistStore(application)
     val authManager = FirebaseAuthManager(application)
     val firestoreManager = FirestoreManager(application)
@@ -63,7 +77,45 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val firestoreProjects: StateFlow<List<FirestoreProject>> = firestoreManager.projects
-    val activeProject: StateFlow<FirestoreProject?> = firestoreManager.activeProject
+
+    // First-Time "Get Started" Workspace Onboarding State
+    private val _projectSetupConfig = MutableStateFlow(
+        ProjectSetupConfig.fromJsonString(sharedPrefs.getString("project_setup_config", null))
+    )
+    val projectSetupConfig: StateFlow<ProjectSetupConfig?> = _projectSetupConfig.asStateFlow()
+
+    private val _hasCompletedOnboarding = MutableStateFlow(
+        sharedPrefs.getBoolean("onboarding_completed", authManager.currentUser.value != null)
+    )
+    val hasCompletedOnboarding: StateFlow<Boolean> = _hasCompletedOnboarding.asStateFlow()
+
+    private val _showGetStarted = MutableStateFlow(
+        !sharedPrefs.getBoolean("onboarding_completed", authManager.currentUser.value != null)
+    )
+    val showGetStarted: StateFlow<Boolean> = _showGetStarted.asStateFlow()
+
+    val activeProject: StateFlow<FirestoreProject?> = combine(
+        firestoreManager.activeProject,
+        _projectSetupConfig
+    ) { fsProj, setupCfg ->
+        when {
+            setupCfg != null && setupCfg.projectCode.isNotBlank() &&
+                (fsProj == null || fsProj.code.equals(setupCfg.projectCode, ignoreCase = true) || setupCfg.backendTier != BackendTier.ENTERPRISE_FIREBASE) -> {
+                FirestoreProject(
+                    id = setupCfg.projectCode.lowercase(),
+                    name = setupCfg.projectName.ifBlank { fsProj?.name ?: "HSE Project" },
+                    code = setupCfg.projectCode,
+                    isOpen = true,
+                    customCompanies = setupCfg.normalizedCompanies().ifEmpty { fsProj?.customCompanies.orEmpty() },
+                    customLocations = setupCfg.normalizedLocations().ifEmpty { fsProj?.customLocations.orEmpty() },
+                    totalFindings = fsProj?.totalFindings ?: 0,
+                    openFindings = fsProj?.openFindings ?: 0,
+                    closedFindings = fsProj?.closedFindings ?: 0
+                )
+            }
+            else -> fsProj
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), firestoreManager.activeProject.value)
 
     // Dashboard Perspective / Role Filter
     private val _dashboardPerspective = MutableStateFlow(DashboardPerspective.ALL)
@@ -116,7 +168,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Dynamic combined team roster for PIC selection (Strictly isolated by active project circle)
+    // Dynamic combined team roster for PIC selection (populated from active workspace / directory)
     val teamRosterFlow: StateFlow<List<TeamRosterMember>> = circleUsersFlow.map { fUsers ->
         fUsers.map { u ->
             TeamRosterMember(
@@ -130,11 +182,22 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
 
     // Backward compatibility property
     val teamRoster: List<TeamRosterMember>
-        get() = teamRosterFlow.value.ifEmpty { firestoreManager.getTeamRosterFromUsers() }
+        get() = teamRosterFlow.value.ifEmpty {
+            firestoreManager.getTeamRosterFromUsers()
+        }
 
-    // Current Bottom Navigation Tab
-    private val _currentTab = MutableStateFlow(AppNavTab.DASHBOARD)
+    // Current Navigation Tab & Unified Feed Module (Default: Activity with e.Obs context form)
+    private val _currentTab = MutableStateFlow(AppNavTab.FEED)
     val currentTab: StateFlow<AppNavTab> = _currentTab.asStateFlow()
+
+    private val _activeFeedModule = MutableStateFlow(FeedModule.EOBS)
+    val activeFeedModule: StateFlow<FeedModule> = _activeFeedModule.asStateFlow()
+
+    private val _isCreatingEObs = MutableStateFlow(false)
+    val isCreatingEObs: StateFlow<Boolean> = _isCreatingEObs.asStateFlow()
+
+    private val _eobsShowTracker = MutableStateFlow(false)
+    val eobsShowTracker: StateFlow<Boolean> = _eobsShowTracker.asStateFlow()
 
     // Firebase Auth State
     val currentUser: StateFlow<UserProfile?> = authManager.currentUser
@@ -185,18 +248,16 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     private val _inspectorCert = MutableStateFlow(sharedPrefs.getString("inspector_cert", "NEBOSH / AK3 Umum / OSHA 30") ?: "NEBOSH / AK3 Umum / OSHA 30")
     val inspectorCert: StateFlow<String> = _inspectorCert.asStateFlow()
 
-    // Cloud Integration Settings (Self-healing fallback to DEFAULT_WEBHOOK_URL)
+    // Cloud Integration Settings (Clean start: configured via Get Started or Cloud Settings, HTTPS TLS 1.3 only)
     private val _scriptUrl = MutableStateFlow(
         sharedPrefs.getString("script_url", "")
             ?.trim()
-            ?.takeIf { it.startsWith("http") }
-            ?: GoogleAppsScriptSnippet.DEFAULT_WEBHOOK_URL.also { defaultUrl ->
-                sharedPrefs.edit().putString("script_url", defaultUrl).apply()
-            }
+            ?.takeIf { SecurityNetworkClient.isValidHttpsUrl(it) }
+            ?: ""
     )
     val scriptUrl: StateFlow<String> = _scriptUrl.asStateFlow()
 
-    private val _isGasSyncEnabled = MutableStateFlow(sharedPrefs.getBoolean("is_gas_sync_enabled", true))
+    private val _isGasSyncEnabled = MutableStateFlow(sharedPrefs.getBoolean("is_gas_sync_enabled", false))
     val isGasEnabled: StateFlow<Boolean> = _isGasSyncEnabled.asStateFlow()
 
     private val _isDatabaseAdminUnlocked = MutableStateFlow(false)
@@ -208,7 +269,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     )
     val firebaseUrl: StateFlow<String> = _firebaseUrl.asStateFlow()
 
-    private val _isFirebaseSyncEnabled = MutableStateFlow(sharedPrefs.getBoolean("is_firebase_sync_enabled", true))
+    private val _isFirebaseSyncEnabled = MutableStateFlow(sharedPrefs.getBoolean("is_firebase_sync_enabled", false))
     val isFirebaseEnabled: StateFlow<Boolean> = _isFirebaseSyncEnabled.asStateFlow()
 
     // Centralized Settings Navigation & Preferences
@@ -307,6 +368,22 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     val allActionLogs: StateFlow<List<ActionHistoryLog>> = repository.allActionLogsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val auditLedgerEvents: StateFlow<List<AuditLedgerEvent>> = repository.auditLedgerFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _integrityAuditReport = MutableStateFlow<IntegrityAuditReport?>(null)
+    val integrityAuditReport: StateFlow<IntegrityAuditReport?> = _integrityAuditReport.asStateFlow()
+
+    fun runVerifyIntegrity() {
+        viewModelScope.launch {
+            val events = repository.getAllAuditLedgerEvents()
+            val report = withContext(Dispatchers.IO) {
+                AntiTamperCrypto.verifyLedgerChain(events)
+            }
+            _integrityAuditReport.value = report
+        }
+    }
+
     fun getActionLogsFlow(findingId: Int): Flow<List<ActionHistoryLog>> {
         val localFlow = repository.getActionLogsFlow(findingId)
         val projId = activeProject.value?.id ?: ""
@@ -361,7 +438,92 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     private var adminFailedAttempts = 0
     private var adminLockoutUntilMs = 0L
 
+    // ==================== e.Obs Native Module & Dual-Gateway (Initialized Before init) ====================
+
+    private val _eobsGatewayConfig = MutableStateFlow(
+        EObsGatewayConfig(
+            mode = if (sharedPrefs.getString("eobs_gateway_mode", "CLOUDFLARE_SAAS") == "OWN_GAS")
+                EObsGatewayMode.OWN_GAS else EObsGatewayMode.CLOUDFLARE_SAAS,
+            cloudflareUrl = sharedPrefs.getString("eobs_cf_url", EObsGatewayConfig.DEFAULT_CLOUDFLARE_URL)
+                ?: EObsGatewayConfig.DEFAULT_CLOUDFLARE_URL,
+            clientId = sharedPrefs.getString("eobs_client_id", "") ?: "",
+            ownGasUrl = sharedPrefs.getString("eobs_own_gas_url", "") ?: "",
+            ownTrackerGasUrl = sharedPrefs.getString("eobs_own_tracker_url", "") ?: "",
+            groqApiKey = SecurityVault.readSecurePref(authPrefs, "eobs_groq_key")
+        )
+    )
+    val eobsGatewayConfig: StateFlow<EObsGatewayConfig> = _eobsGatewayConfig.asStateFlow()
+
+    private val _eobsToken = MutableStateFlow(SecurityVault.readSecurePref(authPrefs, "eobs_token"))
+    val eobsToken: StateFlow<String> = _eobsToken.asStateFlow()
+    private val _eobsUser = MutableStateFlow<EObsUser?>(
+        authPrefs.getString("eobs_user_name", "")?.takeIf { it.isNotBlank() }?.let { uname ->
+            EObsUser(
+                name = uname,
+                jabatan = authPrefs.getString("eobs_user_jabatan", "") ?: "",
+                company = authPrefs.getString("eobs_user_company", "") ?: "",
+                isAdmin = authPrefs.getBoolean("eobs_user_admin", false)
+            )
+        }
+    )
+    val eobsUser: StateFlow<EObsUser?> = _eobsUser.asStateFlow()
+
+    private val _eobsUserList = MutableStateFlow<List<EObsUser>>(emptyList())
+    val eobsUserList: StateFlow<List<EObsUser>> = _eobsUserList.asStateFlow()
+
+    private val _eobsMasterSettings = MutableStateFlow(EObsMasterSettings())
+    val eobsMasterSettings: StateFlow<EObsMasterSettings> = _eobsMasterSettings.asStateFlow()
+
+    private val _eobsTrackerItems = MutableStateFlow<List<EObsObservationEntity>>(emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val eobsObservations: StateFlow<List<EObsObservationEntity>> = _eobsGatewayConfig
+        .map { it.tenantKey() }
+        .distinctUntilChanged()
+        .flatMapLatest { key -> eobsRepository.observeObservations(key) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val eobsPendingCount: StateFlow<Int> = _eobsGatewayConfig
+        .map { it.tenantKey() }
+        .distinctUntilChanged()
+        .flatMapLatest { key -> eobsRepository.observePendingCount(key) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val eobsTrackerStats: StateFlow<EObsTrackerStats> = combine(
+        _eobsTrackerItems,
+        eobsObservations
+    ) { remoteTracker, cachedFeed ->
+        val source = if (remoteTracker.isNotEmpty()) remoteTracker else cachedFeed
+        EObsTrackerStats.computeTrackerStats(source)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), EObsTrackerStats())
+
+    private val _eobsIsLoading = MutableStateFlow(false)
+    val eobsIsLoading: StateFlow<Boolean> = _eobsIsLoading.asStateFlow()
+
+    private val _eobsIsSubmitting = MutableStateFlow(false)
+    val eobsIsSubmitting: StateFlow<Boolean> = _eobsIsSubmitting.asStateFlow()
+
+    private val _eobsIsAiLoading = MutableStateFlow(false)
+    val eobsIsAiLoading: StateFlow<Boolean> = _eobsIsAiLoading.asStateFlow()
+
+    private val _eobsHasMore = MutableStateFlow(false)
+    val eobsHasMore: StateFlow<Boolean> = _eobsHasMore.asStateFlow()
+
+    private val _eobsAuthError = MutableStateFlow<String?>(null)
+    val eobsAuthError: StateFlow<String?> = _eobsAuthError.asStateFlow()
+
+    private var eobsNextCursor: String? = null
+    private var eobsEtag: String? = null
+
     init {
+        val existingSetup = _projectSetupConfig.value
+        if (existingSetup != null) {
+            applyProjectSetupConfigToRuntime(existingSetup)
+        } else {
+            seedStarterDirectoryAndDropdowns()
+        }
+
         // Retention policy: auto-purge read notifications > 30 days, schedule cache TTL eviction (24h) & sync
         viewModelScope.launch {
             repository.purgeOldReadNotifications(days = 30)
@@ -424,7 +586,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             firestoreManager.remoteGasConfig.filterNotNull().collect { remoteCfg ->
                 val localUpdatedAt = sharedPrefs.getLong("script_url_updated_at", 0L)
                 val cleanRemote = remoteCfg.webhookUrl.trim()
-                if (cleanRemote.startsWith("http") &&
+                if (SecurityNetworkClient.isValidHttpsUrl(cleanRemote) &&
                     (remoteCfg.updatedAt >= localUpdatedAt || localUpdatedAt == 0L) &&
                     (cleanRemote != _scriptUrl.value || remoteCfg.isGasEnabled != _isGasSyncEnabled.value)
                 ) {
@@ -537,6 +699,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     if (user.certification.isNotBlank()) {
                         _inspectorCert.value = user.certification
                     }
+                    syncEObsSessionFromCurrentUser()
                     viewModelScope.launch {
                         firestoreManager.syncUserToFirestore(
                             uid = user.uid,
@@ -560,7 +723,72 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         if (tab != AppNavTab.SETTINGS) {
             _settingsSection.value = SettingsSection.HUB
         }
-        _currentTab.value = tab
+        when (tab) {
+            AppNavTab.FEED -> {
+                _activeFeedModule.value = FeedModule.EOBS
+                _eobsShowTracker.value = false
+                _currentTab.value = AppNavTab.FEED
+            }
+            AppNavTab.LSR_RECAP -> {
+                _activeFeedModule.value = FeedModule.LSR
+                _eobsShowTracker.value = false
+                _currentTab.value = AppNavTab.LSR_RECAP
+            }
+            AppNavTab.TRACKER -> {
+                _activeFeedModule.value = FeedModule.EOBS
+                _eobsShowTracker.value = true
+                _currentTab.value = AppNavTab.TRACKER
+                refreshEObsTracker()
+            }
+            AppNavTab.EOBS -> {
+                _activeFeedModule.value = FeedModule.EOBS
+                _eobsShowTracker.value = false
+                _currentTab.value = AppNavTab.FEED
+            }
+            AppNavTab.FINDINGS -> {
+                _activeFeedModule.value = FeedModule.EOBS
+                _eobsShowTracker.value = false
+                _currentTab.value = AppNavTab.FEED
+            }
+            else -> _currentTab.value = tab
+        }
+    }
+
+    fun selectFeedModule(module: FeedModule) {
+        _activeFeedModule.value = module
+        if (module == FeedModule.EOBS && _eobsUser.value == null) {
+            syncEObsSessionFromCurrentUser()
+        }
+    }
+
+    fun setEObsShowTracker(show: Boolean) {
+        _eobsShowTracker.value = show
+        if (show) refreshEObsTracker()
+    }
+
+    fun openEObsTracker() {
+        _activeFeedModule.value = FeedModule.EOBS
+        _eobsShowTracker.value = true
+        _currentTab.value = AppNavTab.TRACKER
+        refreshEObsTracker()
+    }
+
+    fun openContextForm() {
+        when (resolveContextFormModule(_activeFeedModule.value)) {
+            FeedModule.LSR -> startInspection()
+            FeedModule.EOBS -> openEObsForm()
+        }
+    }
+
+    fun openEObsForm() {
+        if (_eobsUser.value == null) {
+            syncEObsSessionFromCurrentUser()
+        }
+        _isCreatingEObs.value = true
+    }
+
+    fun closeEObsForm() {
+        _isCreatingEObs.value = false
     }
 
     fun openSettingsSection(section: SettingsSection) {
@@ -651,7 +879,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     company = company,
                     position = role
                 )
-                if (_isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")) {
+                if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     repository.syncUserToGas(
                         scriptUrl = _scriptUrl.value,
                         name = current.displayName,
@@ -680,15 +908,16 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isAuthLoading.value = true
             _authErrorMessage.value = null
 
-            val gasEnabled = _isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")
+            val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
             var gasFallbackNote: String? = null
             if (gasEnabled) {
                 when (val gasOutcome = repository.loginUserViaGas(_scriptUrl.value, trimmedEmail, pass)) {
                     is LsrRepository.GasAuthOutcome.Success -> {
                         val gasUser = gasOutcome.user
-                        // Ensure Firebase session is active if possible; otherwise use verified Sheet 'user' profile
-                        val fbLogin = authManager.login(trimmedEmail, pass, _appLanguage.value)
-                        val resolvedUid = fbLogin.getOrNull()?.uid
+                        val fbLogin = if (_isFirebaseSyncEnabled.value) {
+                            authManager.login(trimmedEmail, pass, _appLanguage.value)
+                        } else null
+                        val resolvedUid = fbLogin?.getOrNull()?.uid
                             ?: gasUser.uid.ifBlank { "gas_${trimmedEmail.lowercase().hashCode()}" }
                         val profile = UserProfile(
                             uid = resolvedUid,
@@ -702,20 +931,24 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                         _inspectorName.value = profile.displayName
                         _companyName.value = profile.company
                         _inspectorRole.value = profile.role
+                        syncEObsSessionFromCurrentUser()
 
-                        firestoreManager.syncUserToFirestore(
-                            uid = profile.uid,
-                            displayName = profile.displayName,
-                            email = profile.email,
-                            company = profile.company,
-                            position = profile.role
-                        )
-                        firestoreManager.ensureDefaultWorkspace(
-                            creatorUid = profile.uid,
-                            creatorEmail = profile.email,
-                            creatorCompany = profile.company
-                        )
+                        if (_isFirebaseSyncEnabled.value) {
+                            firestoreManager.syncUserToFirestore(
+                                uid = profile.uid,
+                                displayName = profile.displayName,
+                                email = profile.email,
+                                company = profile.company,
+                                position = profile.role
+                            )
+                            firestoreManager.ensureDefaultWorkspace(
+                                creatorUid = profile.uid,
+                                creatorEmail = profile.email,
+                                creatorCompany = profile.company
+                            )
+                        }
                         _isAuthLoading.value = false
+                        silentBackgroundSync()
                         val greeting = if (_appLanguage.value == AppLanguage.ID) {
                             "Selamat datang, ${profile.displayName} (${profile.role})!"
                         } else {
@@ -733,9 +966,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is LsrRepository.GasAuthOutcome.ServerOutdated -> {
                         gasFallbackNote = if (_appLanguage.value == AppLanguage.ID) {
-                            "Apps Script masih v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v3.2 (Versi baru) agar sheet 'user' aktif."
+                            "Apps Script masih v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (Versi baru) agar sheet 'user' aktif."
                         } else {
-                            "Apps Script is still v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v3.2 (New version) to enable 'user' sheet login."
+                            "Apps Script is still v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (New version) to enable 'user' sheet login."
                         }
                     }
                     is LsrRepository.GasAuthOutcome.UserNotFound -> {
@@ -757,18 +990,21 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             if (result.isSuccess) {
                 val profile = result.getOrNull()
                 if (profile != null) {
-                    firestoreManager.syncUserToFirestore(
-                        uid = profile.uid,
-                        displayName = profile.displayName,
-                        email = profile.email,
-                        company = profile.company,
-                        position = profile.role
-                    )
-                    firestoreManager.ensureDefaultWorkspace(
-                        creatorUid = profile.uid,
-                        creatorEmail = profile.email,
-                        creatorCompany = profile.company
-                    )
+                    syncEObsSessionFromCurrentUser()
+                    if (_isFirebaseSyncEnabled.value) {
+                        firestoreManager.syncUserToFirestore(
+                            uid = profile.uid,
+                            displayName = profile.displayName,
+                            email = profile.email,
+                            company = profile.company,
+                            position = profile.role
+                        )
+                        firestoreManager.ensureDefaultWorkspace(
+                            creatorUid = profile.uid,
+                            creatorEmail = profile.email,
+                            creatorCompany = profile.company
+                        )
+                    }
                     if (gasEnabled) {
                         repository.syncUserToGas(
                             scriptUrl = _scriptUrl.value,
@@ -786,6 +1022,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Welcome back, ${profile?.displayName ?: "Inspector"}!"
                 }
+                silentBackgroundSync()
                 _uiMessage.emit(greeting)
                 onSuccess()
             } else {
@@ -809,6 +1046,58 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isAuthLoading.value = true
             _authErrorMessage.value = null
+
+            val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
+            // Pure Starter (Code.gs) mode: register directly against Google Sheets 'user' tab when Firebase is disabled
+            if (!_isFirebaseSyncEnabled.value && gasEnabled) {
+                val cleanEmail = email.trim().lowercase()
+                val resolvedUid = "gas_${cleanEmail.hashCode()}"
+                val regGas = repository.registerUserInGas(
+                    scriptUrl = _scriptUrl.value,
+                    name = displayName.trim(),
+                    email = cleanEmail,
+                    role = role.trim().ifBlank { "Lead HSE Inspector" },
+                    company = company.trim().ifBlank { _companyName.value.ifBlank { "HSSE Tech Operations" } },
+                    password = pass,
+                    uid = resolvedUid
+                )
+                if (regGas is LsrRepository.GasAuthOutcome.Success) {
+                    val gasUser = regGas.user
+                    val profile = UserProfile(
+                        uid = gasUser.uid.ifBlank { resolvedUid },
+                        email = gasUser.email,
+                        displayName = gasUser.displayName,
+                        company = gasUser.getEffectiveCompany(),
+                        role = gasUser.getEffectiveRole(),
+                        certification = certification.ifBlank { "NEBOSH / AK3 Umum" }
+                    )
+                    authManager.loginDirectly(profile)
+                    _inspectorName.value = profile.displayName
+                    _companyName.value = profile.company
+                    _inspectorRole.value = profile.role
+                    syncEObsSessionFromCurrentUser()
+                    _isAuthLoading.value = false
+                    val msg = if (_appLanguage.value == AppLanguage.ID) {
+                        "Akun berhasil dibuat di Google Sheets untuk ${profile.displayName}!"
+                    } else {
+                        "Account created in Google Sheets for ${profile.displayName}!"
+                    }
+                    _uiMessage.emit(msg)
+                    onSuccess()
+                    return@launch
+                } else if (regGas is LsrRepository.GasAuthOutcome.EmailExists) {
+                    _isAuthLoading.value = false
+                    _authErrorMessage.value = regGas.message
+                    _uiMessage.emit(regGas.message)
+                    return@launch
+                } else if (regGas is LsrRepository.GasAuthOutcome.NetworkOrServerError) {
+                    _isAuthLoading.value = false
+                    _authErrorMessage.value = regGas.message
+                    _uiMessage.emit(regGas.message)
+                    return@launch
+                }
+            }
+
             val result = authManager.register(
                 email = email,
                 pass = pass,
@@ -821,19 +1110,22 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             if (result.isSuccess) {
                 val profile = result.getOrNull()
                 if (profile != null) {
-                    firestoreManager.syncUserToFirestore(
-                        uid = profile.uid,
-                        displayName = profile.displayName,
-                        email = profile.email,
-                        company = profile.company,
-                        position = profile.role
-                    )
-                    firestoreManager.ensureDefaultWorkspace(
-                        creatorUid = profile.uid,
-                        creatorEmail = profile.email,
-                        creatorCompany = profile.company
-                    )
-                    if (_isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")) {
+                    syncEObsSessionFromCurrentUser()
+                    if (_isFirebaseSyncEnabled.value) {
+                        firestoreManager.syncUserToFirestore(
+                            uid = profile.uid,
+                            displayName = profile.displayName,
+                            email = profile.email,
+                            company = profile.company,
+                            position = profile.role
+                        )
+                        firestoreManager.ensureDefaultWorkspace(
+                            creatorUid = profile.uid,
+                            creatorEmail = profile.email,
+                            creatorCompany = profile.company
+                        )
+                    }
+                    if (gasEnabled) {
                         val regGas = repository.registerUserInGas(
                             scriptUrl = _scriptUrl.value,
                             name = profile.displayName,
@@ -858,9 +1150,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isAuthLoading.value = false
                 val msg = if (_appLanguage.value == AppLanguage.ID) {
-                    "Akun HSE berhasil dibuat & disinkronkan untuk ${profile?.displayName ?: displayName}!"
+                    "Akun HSE berhasil dibuat untuk ${profile?.displayName ?: displayName}!"
                 } else {
-                    "HSE Account successfully created & synced for ${profile?.displayName ?: displayName}!"
+                    "HSE Account successfully created for ${profile?.displayName ?: displayName}!"
                 }
                 _uiMessage.emit(msg)
                 onSuccess()
@@ -895,12 +1187,158 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun syncEObsSessionFromCurrentUser() {
+        val profile = currentUser.value ?: return
+        val role = profile.role.ifBlank { _inspectorRole.value }
+        val company = profile.company.ifBlank { _companyName.value }
+        val isAdmin = role.contains("Admin", true) || role.contains("Lead", true) || role.contains("Manager", true)
+        val activeUser = EObsUser(
+            name = profile.displayName.ifBlank { _inspectorName.value },
+            jabatan = role,
+            company = company,
+            isAdmin = isAdmin
+        )
+        _eobsUser.value = activeUser
+
+        val setupCfg = _projectSetupConfig.value
+        val fallbackUsers = if (setupCfg == null && _eobsUserList.value.isEmpty()) {
+            ProjectSetupConfig.DEFAULT_STARTER_USERS
+        } else {
+            setupCfg?.normalizedUsers().orEmpty()
+        }
+        val configuredUsers = fallbackUsers.map {
+            EObsUser(
+                name = it.name,
+                jabatan = it.role,
+                company = it.company.ifBlank { company },
+                isAdmin = it.role.contains("Admin", true) || it.role.contains("Lead", true) || it.role.contains("Manager", true)
+            )
+        }
+        val mergedRoster = (listOf(activeUser) + configuredUsers + _eobsUserList.value)
+            .filter { it.name.isNotBlank() }
+            .distinctBy { it.name.lowercase() }
+        _eobsUserList.value = mergedRoster
+
+        val currentSettings = _eobsMasterSettings.value
+        val resolvedCompanies = (
+            setupCfg?.normalizedCompanies().orEmpty() +
+                currentSettings.contractors
+            ).ifEmpty { ProjectSetupConfig.DEFAULT_SUGGESTED_COMPANIES }
+            .distinctBy { it.lowercase() }
+        val resolvedLocations = (
+            setupCfg?.normalizedLocations().orEmpty() +
+                currentSettings.locations
+            ).ifEmpty { ProjectSetupConfig.DEFAULT_SUGGESTED_LOCATIONS }
+            .distinctBy { it.lowercase() }
+
+        _eobsMasterSettings.value = currentSettings.copy(
+            contractors = resolvedCompanies,
+            locations = resolvedLocations,
+            findingTypes = EObsMasterSettings.normalizeFindingTypes(currentSettings.findingTypes),
+            severities = EObsMasterSettings.normalizeNegativeSeverities(currentSettings.severities)
+        )
+
+        if (profile.uid.startsWith("demo_")) {
+            val demoTok = "demo_${profile.uid}"
+            _eobsToken.value = demoTok
+            SecurityVault.writeSecurePref(authPrefs, "eobs_token", demoTok)
+        } else if (
+            _eobsGatewayConfig.value.mode == EObsGatewayMode.OWN_GAS &&
+            (_eobsToken.value.isBlank() || _eobsToken.value.startsWith("demo_"))
+        ) {
+            val gasTok = "gas_${profile.uid.ifBlank { "session" }}"
+            _eobsToken.value = gasTok
+            SecurityVault.writeSecurePref(authPrefs, "eobs_token", gasTok)
+        }
+
+        authPrefs.edit().apply {
+            putString("eobs_user_name", activeUser.name)
+            putString("eobs_user_jabatan", activeUser.jabatan)
+            putString("eobs_user_company", activeUser.company)
+            putBoolean("eobs_user_admin", activeUser.isAdmin)
+            apply()
+        }
+    }
+
     fun signOut() {
         _isDatabaseAdminUnlocked.value = false
+        if (_eobsToken.value.startsWith("demo_")) {
+            logoutEObs(silent = true)
+        }
+        _activeFeedModule.value = FeedModule.EOBS
+        _currentTab.value = AppNavTab.FEED
         authManager.signOut()
         viewModelScope.launch {
-            val msg = if (_appLanguage.value == AppLanguage.ID) "Berhasil keluar dari akun Firebase." else "Signed out of Firebase account."
+            val msg = if (_appLanguage.value == AppLanguage.ID) "Berhasil keluar dari akun." else "Signed out successfully."
             _uiMessage.emit(msg)
+        }
+    }
+
+    fun deleteMyAccount(
+        currentPassword: String? = null,
+        onSuccess: () -> Unit = {},
+        onRequiresReauth: (String) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val profile = authManager.currentUser.value ?: run {
+            onError(if (_appLanguage.value == AppLanguage.ID) "Tidak ada sesi akun aktif." else "No active account session.")
+            return
+        }
+        viewModelScope.launch {
+            _isAuthLoading.value = true
+            _authErrorMessage.value = null
+            val lang = _appLanguage.value
+            val isFirebaseAccount = !profile.uid.startsWith("demo_") && !profile.uid.startsWith("gas_")
+
+            if (isFirebaseAccount) {
+                val reauthRes = authManager.reauthenticateIfNeeded(currentPassword, lang)
+                if (reauthRes.isFailure) {
+                    val err = reauthRes.exceptionOrNull()
+                    _isAuthLoading.value = false
+                    if (err is FirebaseAuthManager.RequiresRecentLoginException) {
+                        onRequiresReauth(err.message ?: "")
+                    } else {
+                        onError(err?.message ?: if (lang == AppLanguage.ID) "Verifikasi kata sandi gagal." else "Password verification failed.")
+                    }
+                    return@launch
+                }
+
+                // Scrub/delete Firestore user profile while FirebaseAuth token is still valid
+                firestoreManager.deleteOrScrubUserDocument(profile.uid)
+            }
+
+            if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
+                repository.deleteUserInGas(_scriptUrl.value, profile.email, profile.uid)
+            }
+
+            if (isFirebaseAccount) {
+                val delRes = authManager.deleteCurrentFirebaseUser(lang)
+                if (delRes.isFailure) {
+                    val err = delRes.exceptionOrNull()
+                    _isAuthLoading.value = false
+                    if (err is FirebaseAuthManager.RequiresRecentLoginException) {
+                        onRequiresReauth(err.message ?: "")
+                    } else {
+                        onError(err?.message ?: if (lang == AppLanguage.ID) "Gagal menghapus akun." else "Failed to delete account.")
+                    }
+                    return@launch
+                }
+            } else {
+                authManager.clearLocalAccountState(profile.uid)
+            }
+
+            _isDatabaseAdminUnlocked.value = false
+            logoutEObs(silent = true)
+            _inspectorName.value = ""
+            _companyName.value = ""
+            _inspectorRole.value = ""
+            _inspectorCert.value = ""
+            _activeFeedModule.value = FeedModule.EOBS
+            _currentTab.value = AppNavTab.FEED
+            _isAuthLoading.value = false
+
+            _uiMessage.emit(AppStrings.get("delete_account_success", lang))
+            onSuccess()
         }
     }
 
@@ -1004,7 +1442,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         _isDatabaseAdminUnlocked.value = true
 
         val cleanUrl = newScriptUrl.trim().ifBlank { GoogleAppsScriptSnippet.DEFAULT_WEBHOOK_URL }
-        if (gasEnabled && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+        if (gasEnabled && !SecurityNetworkClient.isValidHttpsUrl(cleanUrl)) {
             val err = if (_appLanguage.value == AppLanguage.ID) {
                 "URL Google Apps Script harus diawali https://"
             } else {
@@ -1047,7 +1485,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             var usersLoaded = 0
             var gasVersion = ""
             pullRes.onSuccess { stats ->
-                applyPulledGasUsers(stats.users)
+                applyPulledGasUsers(stats.users, stats.companies, stats.locations)
                 usersLoaded = stats.users.size
                 gasVersion = stats.version
             }
@@ -1067,11 +1505,11 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val versionWarning = if (gasVersion.isNotBlank() && gasVersion != "3.2") {
+            val versionWarning = if (gasVersion.isNotBlank() && gasVersion != "4.0") {
                 if (_appLanguage.value == AppLanguage.ID) {
-                    "\n⚠️ Server masih v$gasVersion (deploy Code.gs v3.2 sebagai 'Versi baru' agar sheet 'user' terbaca)"
+                    "\n⚠️ Server masih v$gasVersion (deploy Code.gs v4.0 sebagai 'Versi baru' agar semua fitur aktif)"
                 } else {
-                    "\n⚠️ Server is still v$gasVersion (deploy Code.gs v3.2 as 'New version' to enable 'user' sheet)"
+                    "\n⚠️ Server is still v$gasVersion (deploy Code.gs v4.0 as 'New version' to enable all features)"
                 }
             } else ""
 
@@ -1085,6 +1523,262 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== Get Started Onboarding (3-Tier Setup) ====================
+
+    fun reopenGetStarted() {
+        _showGetStarted.value = true
+    }
+
+    fun skipGetStartedToLogin() {
+        _hasCompletedOnboarding.value = true
+        _showGetStarted.value = false
+        sharedPrefs.edit().putBoolean("onboarding_completed", true).apply()
+    }
+
+    fun completeCreateProjectOnboarding(config: ProjectSetupConfig): Boolean {
+        val error = ProjectSetupConfig.validateCreateConfig(config)
+        if (error != null) {
+            emitOnboardingValidationError(error)
+            return false
+        }
+        val normalized = config.copy(
+            projectName = config.projectName.trim(),
+            projectCode = config.projectCode.trim().uppercase(),
+            gatewayUrl = config.effectiveGatewayUrl(),
+            clientId = if (config.backendTier == BackendTier.GROWTH_CLOUDFLARE) config.effectiveClientId() else config.clientId.trim(),
+            locations = config.normalizedLocations(),
+            companies = config.normalizedCompanies(),
+            users = config.normalizedUsers(),
+            updatedAt = System.currentTimeMillis()
+        )
+        persistAndApplyOnboarding(normalized)
+        viewModelScope.launch {
+            val msg = if (_appLanguage.value == AppLanguage.ID) {
+                "Proyek ${normalized.projectName} (${normalized.projectCode}) siap digunakan."
+            } else {
+                "Project ${normalized.projectName} (${normalized.projectCode}) is ready."
+            }
+            _uiMessage.emit(msg)
+        }
+        return true
+    }
+
+    fun completeJoinProjectOnboarding(
+        projectCode: String,
+        backendTier: BackendTier,
+        gatewayUrl: String,
+        clientId: String
+    ): Boolean {
+        val cleanCode = projectCode.trim().uppercase()
+        val error = ProjectSetupConfig.validateJoinConfig(cleanCode, backendTier, gatewayUrl, clientId)
+        if (error != null) {
+            emitOnboardingValidationError(error)
+            return false
+        }
+        val existing = _projectSetupConfig.value?.takeIf { it.projectCode.equals(cleanCode, ignoreCase = true) }
+        val normalized = ProjectSetupConfig(
+            projectName = existing?.projectName?.ifBlank { cleanCode } ?: cleanCode,
+            projectCode = cleanCode,
+            backendTier = backendTier,
+            gatewayUrl = when (backendTier) {
+                BackendTier.STARTER_GAS -> gatewayUrl.trim()
+                BackendTier.GROWTH_CLOUDFLARE -> gatewayUrl.trim().ifBlank { EObsGatewayConfig.DEFAULT_CLOUDFLARE_URL }.trimEnd('/')
+                BackendTier.ENTERPRISE_FIREBASE -> ""
+            },
+            clientId = if (backendTier == BackendTier.GROWTH_CLOUDFLARE) {
+                clientId.trim().ifBlank { cleanCode.lowercase().replace(Regex("[^a-z0-9_-]"), "") }
+            } else "",
+            locations = existing?.normalizedLocations().orEmpty(),
+            companies = existing?.normalizedCompanies().orEmpty(),
+            users = existing?.normalizedUsers().orEmpty(),
+            updatedAt = System.currentTimeMillis()
+        )
+        persistAndApplyOnboarding(normalized)
+
+        // Best-effort prefetch of user directory when joining an Apps Script project
+        if (backendTier == BackendTier.STARTER_GAS && SecurityNetworkClient.isValidHttpsUrl(normalized.gatewayUrl)) {
+            viewModelScope.launch {
+                repository.pullFromGasWebhook(normalized.gatewayUrl).onSuccess { stats ->
+                    applyPulledGasUsers(stats.users, stats.companies, stats.locations)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            val msg = if (_appLanguage.value == AppLanguage.ID) {
+                "Terhubung ke proyek $cleanCode."
+            } else {
+                "Joined project $cleanCode."
+            }
+            _uiMessage.emit(msg)
+        }
+        return true
+    }
+
+    private fun emitOnboardingValidationError(error: OnboardingValidationError) {
+        val key = when (error) {
+            OnboardingValidationError.PROJECT_NAME_REQUIRED -> "gs_err_name_required"
+            OnboardingValidationError.PROJECT_CODE_REQUIRED -> "gs_err_code_required"
+            OnboardingValidationError.HTTPS_URL_REQUIRED -> "gs_err_url_required"
+            OnboardingValidationError.INVALID_HTTPS_URL -> "gs_err_url_https"
+            OnboardingValidationError.CLIENT_ID_REQUIRED -> "gs_err_client_id"
+        }
+        viewModelScope.launch {
+            _uiMessage.emit(AppStrings.get(key, _appLanguage.value))
+        }
+    }
+
+    private fun persistAndApplyOnboarding(config: ProjectSetupConfig) {
+        _projectSetupConfig.value = config
+        _hasCompletedOnboarding.value = true
+        _showGetStarted.value = false
+        sharedPrefs.edit()
+            .putString("project_setup_config", config.toJsonString())
+            .putBoolean("onboarding_completed", true)
+            .apply()
+        applyProjectSetupConfigToRuntime(config)
+    }
+
+    private fun applyProjectSetupConfigToRuntime(config: ProjectSetupConfig) {
+        val locs = config.normalizedLocations()
+        val comps = config.normalizedCompanies()
+        val draftUsers = config.normalizedUsers()
+
+        // 1. Apply 3-tier backend routing
+        when (config.backendTier) {
+            BackendTier.STARTER_GAS -> {
+                _isFirebaseSyncEnabled.value = false
+                sharedPrefs.edit().putBoolean("is_firebase_sync_enabled", false).apply()
+
+                val cleanGasUrl = config.gatewayUrl.trim()
+                val validGas = SecurityNetworkClient.isValidHttpsUrl(cleanGasUrl)
+                _scriptUrl.value = if (validGas) cleanGasUrl else ""
+                _isGasSyncEnabled.value = validGas
+                sharedPrefs.edit()
+                    .putString("script_url", _scriptUrl.value)
+                    .putBoolean("is_gas_sync_enabled", validGas)
+                    .apply()
+                val updatedGateway = _eobsGatewayConfig.value.copy(
+                    mode = EObsGatewayMode.OWN_GAS,
+                    ownGasUrl = if (validGas) cleanGasUrl else ""
+                )
+                _eobsGatewayConfig.value = updatedGateway
+                sharedPrefs.edit()
+                    .putString("eobs_gateway_mode", EObsGatewayMode.OWN_GAS.name)
+                    .putString("eobs_own_gas_url", updatedGateway.ownGasUrl)
+                    .apply()
+            }
+            BackendTier.GROWTH_CLOUDFLARE -> {
+                _isFirebaseSyncEnabled.value = false
+                _isGasSyncEnabled.value = false
+                sharedPrefs.edit()
+                    .putBoolean("is_firebase_sync_enabled", false)
+                    .putBoolean("is_gas_sync_enabled", false)
+                    .apply()
+                val cfUrl = config.effectiveGatewayUrl()
+                val cfClient = config.effectiveClientId()
+                _eobsGatewayConfig.value = _eobsGatewayConfig.value.copy(
+                    mode = EObsGatewayMode.CLOUDFLARE_SAAS,
+                    cloudflareUrl = cfUrl,
+                    clientId = cfClient
+                )
+                sharedPrefs.edit()
+                    .putString("eobs_gateway_mode", EObsGatewayMode.CLOUDFLARE_SAAS.name)
+                    .putString("eobs_cf_url", cfUrl)
+                    .putString("eobs_client_id", cfClient)
+                    .apply()
+            }
+            BackendTier.ENTERPRISE_FIREBASE -> {
+                _isFirebaseSyncEnabled.value = true
+                _isGasSyncEnabled.value = false
+                sharedPrefs.edit()
+                    .putBoolean("is_firebase_sync_enabled", true)
+                    .putBoolean("is_gas_sync_enabled", false)
+                    .apply()
+            }
+        }
+
+        // 2. Apply Location & Company dropdown master data (fallback to starter presets if empty)
+        val effectiveLocs = locs.ifEmpty { ProjectSetupConfig.DEFAULT_SUGGESTED_LOCATIONS }
+        val effectiveComps = comps.ifEmpty { ProjectSetupConfig.DEFAULT_SUGGESTED_COMPANIES }
+        val effectiveUsers = draftUsers.ifEmpty { ProjectSetupConfig.DEFAULT_STARTER_USERS }
+
+        _eobsMasterSettings.value = _eobsMasterSettings.value.copy(
+            locations = effectiveLocs,
+            contractors = effectiveComps,
+            findingTypes = EObsMasterSettings.DEFAULT_FINDING_TYPES,
+            severities = EObsMasterSettings.NEGATIVE_SEVERITIES
+        )
+        _area.value = effectiveLocs.firstOrNull().orEmpty()
+        sharedPrefs.edit().putString("area_name", _area.value).apply()
+        if (effectiveComps.isNotEmpty()) {
+            _companyName.value = effectiveComps.first()
+            sharedPrefs.edit().putString("company_name", effectiveComps.first()).apply()
+        }
+
+        // 3. Apply initial project users to directory & e.Obs user list
+        val mappedFsUsers = effectiveUsers.mapIndexed { idx, u ->
+            FirestoreUser(
+                uid = "setup_${config.projectCode.lowercase()}_$idx",
+                displayName = u.name,
+                displayNameLowercase = u.name.lowercase(),
+                email = u.email,
+                company = u.company.ifBlank { effectiveComps.firstOrNull() ?: "HSSE Tech Operations" },
+                position = u.role,
+                projectIds = listOf(config.projectCode.lowercase())
+            )
+        }
+        _gasUsers.value = mappedFsUsers
+        _eobsUserList.value = effectiveUsers.map { u ->
+            EObsUser(
+                name = u.name,
+                jabatan = u.role,
+                company = u.company.ifBlank { effectiveComps.firstOrNull() ?: "" },
+                isAdmin = u.role.contains("Admin", true) || u.role.contains("Lead", true) || u.role.contains("Manager", true)
+            )
+        }
+        if (currentUser.value != null) {
+            syncEObsSessionFromCurrentUser()
+        }
+    }
+
+    private fun seedStarterDirectoryAndDropdowns() {
+        val locs = ProjectSetupConfig.DEFAULT_SUGGESTED_LOCATIONS
+        val comps = ProjectSetupConfig.DEFAULT_SUGGESTED_COMPANIES
+        val starters = ProjectSetupConfig.DEFAULT_STARTER_USERS
+        _eobsMasterSettings.value = _eobsMasterSettings.value.copy(
+            locations = _eobsMasterSettings.value.locations.ifEmpty { locs },
+            contractors = _eobsMasterSettings.value.contractors.ifEmpty { comps },
+            findingTypes = EObsMasterSettings.DEFAULT_FINDING_TYPES,
+            severities = EObsMasterSettings.NEGATIVE_SEVERITIES
+        )
+        if (_gasUsers.value.isEmpty()) {
+            _gasUsers.value = starters.mapIndexed { idx, u ->
+                FirestoreUser(
+                    uid = "starter_$idx",
+                    displayName = u.name,
+                    displayNameLowercase = u.name.lowercase(),
+                    email = u.email,
+                    company = u.company,
+                    position = u.role
+                )
+            }
+        }
+        if (_eobsUserList.value.isEmpty()) {
+            _eobsUserList.value = starters.map { u ->
+                EObsUser(
+                    name = u.name,
+                    jabatan = u.role,
+                    company = u.company,
+                    isAdmin = u.role.contains("Admin", true) || u.role.contains("Lead", true) || u.role.contains("Manager", true)
+                )
+            }
+        }
+        if (_area.value.isBlank() && locs.isNotEmpty()) {
+            _area.value = locs.first()
+        }
+    }
+
     fun saveCloudSettings(
         scriptUrl: String,
         isGasEnabled: Boolean,
@@ -1093,6 +1787,21 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         publishGlobal: Boolean = false
     ) {
         val cleanGasUrl = scriptUrl.trim().ifBlank { GoogleAppsScriptSnippet.DEFAULT_WEBHOOK_URL }
+        val cleanFirebaseUrl = firebaseUrl.trim()
+        if ((isGasEnabled && !SecurityNetworkClient.isValidHttpsUrl(cleanGasUrl)) ||
+            (cleanFirebaseUrl.isNotBlank() && !SecurityNetworkClient.isValidHttpsUrl(cleanFirebaseUrl))
+        ) {
+            viewModelScope.launch {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) {
+                        "🔒 Hanya endpoint HTTPS (TLS 1.3) yang diizinkan. HTTP cleartext ditolak."
+                    } else {
+                        "🔒 Only HTTPS (TLS 1.3) endpoints are permitted. Cleartext HTTP is blocked."
+                    }
+                )
+            }
+            return
+        }
         val gasModified = (cleanGasUrl != _scriptUrl.value) || (isGasEnabled != _isGasSyncEnabled.value)
 
         if (gasModified && !_isDatabaseAdminUnlocked.value) {
@@ -1113,7 +1822,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _scriptUrl.value = cleanGasUrl
             _isGasSyncEnabled.value = isGasEnabled
         }
-        _firebaseUrl.value = firebaseUrl
+        _firebaseUrl.value = cleanFirebaseUrl
         _isFirebaseSyncEnabled.value = isFirebaseEnabled
 
         sharedPrefs.edit().apply {
@@ -1122,7 +1831,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 putBoolean("is_gas_sync_enabled", isGasEnabled)
                 if (gasModified) putLong("script_url_updated_at", now)
             }
-            putString("firebase_url", firebaseUrl)
+            putString("firebase_url", cleanFirebaseUrl)
             putBoolean("is_firebase_sync_enabled", isFirebaseEnabled)
             apply()
         }
@@ -1195,6 +1904,18 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startInspection() {
+        if (_inspectorName.value.isBlank()) {
+            val fallbackName = currentUser.value?.displayName?.ifBlank { currentUser.value?.email?.substringBefore("@") }
+            if (!fallbackName.isNullOrBlank()) {
+                _inspectorName.value = fallbackName
+                sharedPrefs.edit().putString("inspector_name", fallbackName).apply()
+            }
+        }
+        if (_area.value.isBlank()) {
+            val fallbackArea = activeProject.value?.customLocations?.firstOrNull() ?: "Main Field Area"
+            _area.value = fallbackArea
+            sharedPrefs.edit().putString("area", fallbackArea).apply()
+        }
         if (_inspectorName.value.isBlank() || _area.value.isBlank()) {
             viewModelScope.launch {
                 val msg = AppStrings.get("fill_inspector_details", _appLanguage.value)
@@ -1997,9 +2718,73 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyPulledGasUsers(pulledUsers: List<FirestoreUser>) {
-        if (pulledUsers.isEmpty()) return
-        _gasUsers.value = pulledUsers
+    private fun applyPulledGasUsers(
+        pulledUsers: List<FirestoreUser>,
+        pulledCompanies: List<String> = emptyList(),
+        pulledLocations: List<String> = emptyList()
+    ) {
+        if (pulledUsers.isNotEmpty()) {
+            _gasUsers.value = pulledUsers
+            _eobsUserList.value = pulledUsers.map { u ->
+                val role = u.getEffectiveRole()
+                EObsUser(
+                    name = u.displayName.ifBlank { u.email.substringBefore("@") },
+                    jabatan = role,
+                    company = u.getEffectiveCompany(),
+                    isAdmin = role.contains("Admin", true) || role.contains("Lead", true) || role.contains("Manager", true)
+                )
+            }
+        }
+
+        val derivedCompanies = pulledUsers
+            .map { it.company.trim() }
+            .filter { it.isNotBlank() && !it.equals("Unassigned", true) }
+        val configuredCompanies = _projectSetupConfig.value?.normalizedCompanies().orEmpty()
+        val mergedCompanies = (pulledCompanies + derivedCompanies + configuredCompanies)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+
+        val currentSettings = _eobsMasterSettings.value
+        val mergedLocations = if (pulledLocations.isNotEmpty()) {
+            (pulledLocations + _projectSetupConfig.value?.normalizedLocations().orEmpty())
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+        } else {
+            currentSettings.locations
+        }
+
+        if (mergedCompanies.isNotEmpty() || mergedLocations.isNotEmpty()) {
+            _eobsMasterSettings.value = currentSettings.copy(
+                contractors = if (mergedCompanies.isNotEmpty()) mergedCompanies else currentSettings.contractors,
+                locations = mergedLocations,
+                findingTypes = EObsMasterSettings.normalizeFindingTypes(currentSettings.findingTypes),
+                severities = EObsMasterSettings.normalizeNegativeSeverities(currentSettings.severities)
+            )
+        }
+
+        // Also keep activeProject setup config synced when Spreadsheet updates companies/locations/users
+        val setupCfg = _projectSetupConfig.value
+        if (setupCfg != null && (mergedCompanies.isNotEmpty() || pulledUsers.isNotEmpty())) {
+            val updatedCfg = setupCfg.copy(
+                companies = mergedCompanies.ifEmpty { setupCfg.companies },
+                locations = mergedLocations.ifEmpty { setupCfg.locations },
+                users = if (pulledUsers.isNotEmpty()) {
+                    pulledUsers.map { u ->
+                        OnboardingUserDraft(
+                            name = u.displayName,
+                            email = u.email,
+                            role = u.getEffectiveRole(),
+                            company = u.getEffectiveCompany()
+                        )
+                    }
+                } else setupCfg.users
+            )
+            if (updatedCfg != setupCfg) {
+                _projectSetupConfig.value = updatedCfg
+                sharedPrefs.edit().putString("project_setup_config", updatedCfg.toJsonString()).apply()
+            }
+        }
+
         val loggedInEmail = currentUser.value?.email?.trim()?.lowercase() ?: return
         val matched = pulledUsers.find { it.email.trim().lowercase() == loggedInEmail } ?: return
         val effectiveRole = matched.getEffectiveRole()
@@ -2021,18 +2806,30 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isCloudSyncing.value = true
             try {
                 firestoreManager.syncDeltaForActiveProject()
-                if (_isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")) {
+                if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     val pullRes = repository.pullFromGasWebhook(_scriptUrl.value)
                     if (pullRes.isSuccess) {
                         consecutiveGasFailures = 0
                         pullRes.getOrNull()?.let { stats ->
-                            applyPulledGasUsers(stats.users)
+                            applyPulledGasUsers(stats.users, stats.companies, stats.locations)
                         }
                     } else {
                         consecutiveGasFailures++
                     }
                 } else {
                     consecutiveGasFailures = 0
+                }
+                val eobsCfg = _eobsGatewayConfig.value
+                val eobsTok = _eobsToken.value
+                if (_eobsUser.value != null && eobsTok.isNotBlank() && !eobsTok.startsWith("demo_")) {
+                    eobsRepository.fetchSettings(eobsCfg, eobsTok).onSuccess { remoteSettings ->
+                        _eobsMasterSettings.value = remoteSettings.copy(
+                            contractors = remoteSettings.contractors.ifEmpty { _eobsMasterSettings.value.contractors },
+                            locations = remoteSettings.locations.ifEmpty { _eobsMasterSettings.value.locations }
+                        )
+                    }
+                    refreshEObsFeedInternal(eobsCfg, reset = true)
+                    refreshEObsTrackerInternal(eobsCfg)
                 }
                 val now = System.currentTimeMillis()
                 _lastCloudSyncAt.value = now
@@ -2055,10 +2852,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 firestoreManager.syncDeltaForActiveProject()
                 SyncScheduler.enqueueImmediateSync(getApplication())
 
-                if (_isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")) {
+                if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     val pullRes = repository.pullFromGasWebhook(_scriptUrl.value)
                     pullRes.onSuccess { stats ->
-                        applyPulledGasUsers(stats.users)
+                        applyPulledGasUsers(stats.users, stats.companies, stats.locations)
                         if (stats.inspectionsAdded > 0 || stats.findingsMerged > 0 || stats.users.isNotEmpty()) {
                             gasSummary = if (_appLanguage.value == AppLanguage.ID) {
                                 " (+${stats.inspectionsAdded} audit, ${stats.findingsMerged} temuan, ${stats.users.size} user)"
@@ -2067,6 +2864,20 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                }
+
+                val eobsCfg = _eobsGatewayConfig.value
+                val eobsTok = _eobsToken.value
+                if (_eobsUser.value != null && eobsTok.isNotBlank() && !eobsTok.startsWith("demo_")) {
+                    eobsRepository.flushPendingOutbox(eobsCfg, eobsTok, _eobsUser.value!!)
+                    eobsRepository.fetchSettings(eobsCfg, eobsTok).onSuccess { remoteSettings ->
+                        _eobsMasterSettings.value = remoteSettings.copy(
+                            contractors = remoteSettings.contractors.ifEmpty { _eobsMasterSettings.value.contractors },
+                            locations = remoteSettings.locations.ifEmpty { _eobsMasterSettings.value.locations }
+                        )
+                    }
+                    refreshEObsFeedInternal(eobsCfg, reset = true)
+                    refreshEObsTrackerInternal(eobsCfg)
                 }
 
                 val now = System.currentTimeMillis()
@@ -2091,9 +2902,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isCloudSyncing.value = true
             try {
                 firestoreManager.syncDeltaForActiveProject()
-                if (_isGasSyncEnabled.value && _scriptUrl.value.startsWith("http")) {
+                if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     repository.pullFromGasWebhook(_scriptUrl.value).onSuccess { stats ->
-                        applyPulledGasUsers(stats.users)
+                        applyPulledGasUsers(stats.users, stats.companies, stats.locations)
                     }
                 }
                 val now = System.currentTimeMillis()
@@ -2123,31 +2934,30 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun attachFindingEvidencePhoto(findingId: Int, sourceUri: Uri) {
+    fun attachFindingEvidencePhoto(findingId: Int, captured: CapturedEvidenceResult) {
         viewModelScope.launch {
-            val result = EvidencePhotoHelper.compressAndSaveEvidence(
-                context = getApplication(),
-                sourceUri = sourceUri,
-                findingId = findingId
+            val actor = _inspectorName.value.ifBlank { currentUser.value?.displayName ?: "Field User" }
+            repository.attachFindingEvidencePhoto(
+                findingId = findingId,
+                captured = captured,
+                actorName = actor
             )
-            if (result.isSuccess) {
-                val file = result.getOrThrow()
-                repository.attachFindingEvidencePhoto(findingId, file.absolutePath)
-                SyncScheduler.enqueueImmediateSync(getApplication())
-                val msg = if (_appLanguage.value == AppLanguage.ID) {
-                    "Foto bukti dikompresi (${file.length() / 1024} KB) & masuk antrean unggah."
-                } else {
-                    "Evidence photo compressed (${file.length() / 1024} KB) & queued for upload."
+            if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
+                database.lsrDao().getFindingById(findingId)?.let { updatedFinding ->
+                    repository.pushFindingUpdateToGas(
+                        scriptUrl = _scriptUrl.value,
+                        finding = updatedFinding,
+                        markSyncedOnSuccess = !_isFirebaseSyncEnabled.value
+                    )
                 }
-                _uiMessage.emit(msg)
-            } else {
-                val msg = if (_appLanguage.value == AppLanguage.ID) {
-                    "Gagal memproses foto bukti."
-                } else {
-                    "Failed to process evidence photo."
-                }
-                _uiMessage.emit(msg)
             }
+            SyncScheduler.enqueueImmediateSync(getApplication())
+            val msg = if (_appLanguage.value == AppLanguage.ID) {
+                "Foto bukti (${captured.file.length() / 1024} KB) tersimpan & siap sinkron."
+            } else {
+                "Evidence photo (${captured.file.length() / 1024} KB) saved & queued."
+            }
+            _uiMessage.emit(msg)
         }
     }
 
@@ -2247,65 +3057,28 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteFinding(findingId: Int) {
-        viewModelScope.launch {
-            val findingItem = findings.value.find { it.id == findingId }
-            if (findingItem != null && !canManageOrVerifyFinding(findingItem)) {
-                _uiMessage.emit(
-                    if (_appLanguage.value == AppLanguage.ID) {
-                        "🔒 Akses ditolak: hanya Auditor/Lead HSE non-PIC yang dapat menghapus temuan."
-                    } else {
-                        "🔒 Access denied: only an authorized non-PIC HSE Lead/Auditor can delete findings."
-                    }
-                )
-                return@launch
-            }
-            repository.deleteFinding(findingId)
-            val msg = if (_appLanguage.value == AppLanguage.ID) "Temuan dihapus." else "Finding deleted."
-            _uiMessage.emit(msg)
-        }
-    }
-
-    fun exportChecklistJson(): String {
-        return checklistStore.exportAsJson()
-    }
-
-    fun getSampleTemplateJson(): String {
-        return checklistStore.getSampleTemplateJson()
-    }
-
-    fun importChecklistJson(jsonStr: String): Boolean {
-        val result = checklistStore.importFromJson(jsonStr)
-        return if (result.isSuccess) {
-            viewModelScope.launch {
-                val count = result.getOrNull()?.size ?: 0
-                val prefix = AppStrings.get("import_success", _appLanguage.value)
-                val suffix = AppStrings.get("import_items_count", _appLanguage.value)
-                _uiMessage.emit("$prefix $count $suffix")
-            }
-            true
-        } else {
-            viewModelScope.launch {
-                val errorMsg = AppStrings.get("import_error", _appLanguage.value)
-                _uiMessage.emit(errorMsg)
-            }
-            false
-        }
-    }
-
-    fun resetChecklistToDefault() {
-        checklistStore.resetToDefault()
-        viewModelScope.launch {
-            val lang = _appLanguage.value
-            _uiMessage.emit(if (lang == AppLanguage.ID) "Checklist di-reset ke 42 aturan standar IOGP & OSHA." else "Checklist reset to 42 standard IOGP & OSHA rules.")
-        }
-    }
-
-    fun submitReport() {
+    fun submitReport(
+        entryFlag: String = "ON_TIME",
+        incidentDate: String = "",
+        lateEntryReason: String = ""
+    ) {
         if (_isSubmitting.value) return
         _isSubmitting.value = true
         viewModelScope.launch {
             try {
+                val locResult = LocationGuard.acquireVerifiedLocation(getApplication())
+                val locationFix = when (locResult) {
+                    is LocationCheckResult.VerifiedFix -> locResult
+                    is LocationCheckResult.MockDetected -> {
+                        _uiMessage.emit("🚨 ${locResult.message}")
+                        return@launch
+                    }
+                    is LocationCheckResult.Unavailable -> {
+                        _uiMessage.emit("📍 ${locResult.reason}")
+                        return@launch
+                    }
+                }
+
                 val applicableItems = filteredChecklistItems.value
                 val applicableItemIds = applicableItems.map { it.id }.toSet()
 
@@ -2345,7 +3118,11 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     projectId = projId,
                     company = _companyName.value,
                     notifPicAlerts = _notifPicAlerts.value,
-                    notifCriticalAlerts = _notifCriticalAlerts.value
+                    notifCriticalAlerts = _notifCriticalAlerts.value,
+                    locationFix = locationFix,
+                    entryFlag = entryFlag,
+                    incidentDate = incidentDate,
+                    lateEntryReason = lateEntryReason
                 )
 
                 // Push cross-user notifications for newly assigned PICs & critical alerts
@@ -2405,7 +3182,432 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== e.Obs Native Module & Dual-Gateway (Cloudflare SaaS / Own GAS) ====================
+
+    private fun getOrCreateDeviceId(): String {
+        val existing = sharedPrefs.getString("eobs_device_id", "")
+        if (!existing.isNullOrBlank()) return existing
+        val created = "AND-${UUID.randomUUID().toString().take(12).uppercase()}"
+        sharedPrefs.edit().putString("eobs_device_id", created).apply()
+        return created
+    }
+
+    fun saveEObsGatewayConfig(newConfig: EObsGatewayConfig) {
+        val normalized = newConfig.copy(
+            cloudflareUrl = newConfig.effectiveCloudflareUrl(),
+            clientId = newConfig.clientId.trim(),
+            ownGasUrl = newConfig.ownGasUrl.trim(),
+            ownTrackerGasUrl = newConfig.ownTrackerGasUrl.trim(),
+            groqApiKey = newConfig.groqApiKey.trim()
+        )
+        val endpointUrl = if (normalized.mode == EObsGatewayMode.CLOUDFLARE_SAAS) normalized.cloudflareUrl else normalized.ownGasUrl
+        if (endpointUrl.isNotBlank() && !SecurityNetworkClient.isValidHttpsUrl(endpointUrl)) {
+            viewModelScope.launch {
+                _uiMessage.emit("🔒 Gateway wajib menggunakan HTTPS (TLS 1.3). HTTP cleartext ditolak.")
+            }
+            return
+        }
+        if (normalized.ownTrackerGasUrl.isNotBlank() && !SecurityNetworkClient.isValidHttpsUrl(normalized.ownTrackerGasUrl)) {
+            viewModelScope.launch {
+                _uiMessage.emit("🔒 Tracker GAS URL wajib menggunakan HTTPS (TLS 1.3).")
+            }
+            return
+        }
+        val prevKey = _eobsGatewayConfig.value.tenantKey()
+        _eobsGatewayConfig.value = normalized
+        sharedPrefs.edit().apply {
+            putString("eobs_gateway_mode", normalized.mode.name)
+            putString("eobs_cf_url", normalized.cloudflareUrl)
+            putString("eobs_client_id", normalized.clientId)
+            putString("eobs_own_gas_url", normalized.ownGasUrl)
+            putString("eobs_own_tracker_url", normalized.ownTrackerGasUrl)
+            apply()
+        }
+        SecurityVault.writeSecurePref(authPrefs, "eobs_groq_key", normalized.groqApiKey)
+
+        if (prevKey != normalized.tenantKey()) {
+            eobsNextCursor = null
+            eobsEtag = null
+            _eobsHasMore.value = false
+            _eobsTrackerItems.value = emptyList()
+            // Clear stale session when switching gateway/tenant
+            logoutEObs(silent = true)
+        }
+        viewModelScope.launch {
+            _uiMessage.emit(
+                if (_appLanguage.value == AppLanguage.ID)
+                    "Konfigurasi Gateway e.Obs disimpan (${if (normalized.mode == EObsGatewayMode.CLOUDFLARE_SAAS) "Cloudflare SaaS" else "GAS Mandiri"})."
+                else
+                    "e.Obs Gateway saved (${if (normalized.mode == EObsGatewayMode.CLOUDFLARE_SAAS) "Cloudflare SaaS" else "Own GAS"})."
+            )
+        }
+    }
+
+    fun clearEObsAuthError() {
+        _eobsAuthError.value = null
+    }
+
+    fun loginEObs(username: String, code: String) {
+        if (_eobsIsLoading.value) return
+        _eobsAuthError.value = null
+        _eobsIsLoading.value = true
+        viewModelScope.launch {
+            try {
+                val cfg = _eobsGatewayConfig.value
+                val res = eobsRepository.login(cfg, username, code, getOrCreateDeviceId())
+                if (res.isSuccess) {
+                    val data = res.getOrThrow()
+                    val updatedCfg = if (data.clientId.isNotBlank() && data.clientId != cfg.clientId) {
+                        cfg.copy(clientId = data.clientId).also {
+                            _eobsGatewayConfig.value = it
+                            sharedPrefs.edit().putString("eobs_client_id", it.clientId).apply()
+                        }
+                    } else cfg
+
+                    _eobsToken.value = data.token
+                    _eobsUser.value = data.user
+                    _eobsUserList.value = data.userList
+                    _eobsMasterSettings.value = data.settings
+                    SecurityVault.writeSecurePref(authPrefs, "eobs_token", data.token)
+                    authPrefs.edit().apply {
+                        putString("eobs_user_name", data.user.name)
+                        putString("eobs_user_jabatan", data.user.jabatan)
+                        putString("eobs_user_company", data.user.company)
+                        putBoolean("eobs_user_admin", data.user.isAdmin)
+                        apply()
+                    }
+                    eobsNextCursor = null
+                    eobsEtag = null
+                    refreshEObsFeedInternal(updatedCfg, reset = true)
+                    refreshEObsTrackerInternal(updatedCfg)
+                    _uiMessage.emit(
+                        if (_appLanguage.value == AppLanguage.ID) "Terhubung ke e.Obs sebagai ${data.user.name}"
+                        else "Connected to e.Obs as ${data.user.name}"
+                    )
+                } else {
+                    _eobsAuthError.value = res.exceptionOrNull()?.message ?: "Login gagal."
+                }
+            } finally {
+                _eobsIsLoading.value = false
+            }
+        }
+    }
+
+    fun logoutEObs(silent: Boolean = false) {
+        _eobsToken.value = ""
+        _eobsUser.value = null
+        _eobsUserList.value = emptyList()
+        _eobsTrackerItems.value = emptyList()
+        eobsNextCursor = null
+        eobsEtag = null
+        _eobsHasMore.value = false
+        authPrefs.edit().apply {
+            remove("eobs_token")
+            remove("eobs_user_name")
+            remove("eobs_user_jabatan")
+            remove("eobs_user_company")
+            remove("eobs_user_admin")
+            apply()
+        }
+        if (!silent) {
+            viewModelScope.launch {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) "Sesi e.Obs diakhiri." else "Signed out of e.Obs session."
+                )
+            }
+        }
+    }
+
+    fun refreshEObsFeed(reset: Boolean = true) {
+        if (_eobsIsLoading.value) return
+        viewModelScope.launch {
+            _eobsIsLoading.value = true
+            try {
+                val cfg = _eobsGatewayConfig.value
+                val user = _eobsUser.value
+                if (user != null) {
+                    eobsRepository.flushPendingOutbox(cfg, _eobsToken.value, user)
+                    eobsRepository.fetchSettings(cfg, _eobsToken.value).onSuccess {
+                        _eobsMasterSettings.value = it
+                    }
+                }
+                refreshEObsFeedInternal(cfg, reset = reset)
+            } finally {
+                _eobsIsLoading.value = false
+            }
+        }
+    }
+
+    fun loadMoreEObsFeed() {
+        if (_eobsIsLoading.value || !_eobsHasMore.value) return
+        viewModelScope.launch {
+            _eobsIsLoading.value = true
+            try {
+                refreshEObsFeedInternal(_eobsGatewayConfig.value, reset = false)
+            } finally {
+                _eobsIsLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun refreshEObsFeedInternal(cfg: EObsGatewayConfig, reset: Boolean) {
+        if (reset) {
+            eobsNextCursor = null
+        }
+        val res = eobsRepository.fetchFeed(
+            config = cfg,
+            token = _eobsToken.value,
+            cursor = if (reset) null else eobsNextCursor,
+            etag = if (reset) eobsEtag else null,
+            limit = 25
+        )
+        res.onSuccess { feed ->
+            if (!feed.notModified) {
+                eobsNextCursor = feed.nextCursor
+                _eobsHasMore.value = feed.hasMore
+                eobsEtag = feed.etag
+            }
+        }.onFailure { err ->
+            if (reset) {
+                _uiMessage.emit(err.message ?: "Gagal memuat feed e.Obs.")
+            }
+        }
+    }
+
+    fun refreshEObsTracker() {
+        viewModelScope.launch {
+            _eobsIsLoading.value = true
+            try {
+                refreshEObsTrackerInternal(_eobsGatewayConfig.value)
+            } finally {
+                _eobsIsLoading.value = false
+            }
+        }
+    }
+
+    private suspend fun refreshEObsTrackerInternal(cfg: EObsGatewayConfig) {
+        eobsRepository.fetchTracker(cfg, _eobsToken.value).onSuccess { list ->
+            _eobsTrackerItems.value = list
+        }
+    }
+
+    fun requestEObsAiAssist(
+        description: String,
+        contractor: String,
+        location: String,
+        onResult: (EObsAiAssistResult) -> Unit
+    ) {
+        if (_eobsIsAiLoading.value) return
+        _eobsIsAiLoading.value = true
+        viewModelScope.launch {
+            try {
+                val res = eobsRepository.requestAiAssist(
+                    config = _eobsGatewayConfig.value,
+                    token = _eobsToken.value,
+                    description = description,
+                    contractor = contractor,
+                    location = location,
+                    settings = _eobsMasterSettings.value
+                )
+                if (res.isSuccess) {
+                    onResult(res.getOrThrow())
+                } else {
+                    _uiMessage.emit(res.exceptionOrNull()?.message ?: "AI HSE Assist gagal.")
+                }
+            } finally {
+                _eobsIsAiLoading.value = false
+            }
+        }
+    }
+
+    fun submitEObsObservation(
+        contractor: String,
+        location: String,
+        description: String,
+        findingType: String,
+        hazardType: String,
+        severity: String,
+        correctiveAction: String,
+        dueDate: String,
+        assignedTo: String,
+        capturedEvidence: CapturedEvidenceResult?,
+        entryFlag: String = "ON_TIME",
+        incidentDate: String = "",
+        lateEntryReason: String = "",
+        onSuccess: () -> Unit
+    ) {
+        if (_eobsIsSubmitting.value) return
+        val user = _eobsUser.value ?: EObsUser(
+            name = _inspectorName.value.ifBlank { "Inspector" },
+            jabatan = _inspectorRole.value,
+            company = _companyName.value
+        )
+        _eobsIsSubmitting.value = true
+        viewModelScope.launch {
+            try {
+                val locCheck = LocationGuard.acquireVerifiedLocation(getApplication())
+                val locationFix = when (locCheck) {
+                    is LocationCheckResult.VerifiedFix -> locCheck
+                    is LocationCheckResult.MockDetected -> {
+                        _uiMessage.emit("🚨 ${locCheck.message}")
+                        return@launch
+                    }
+                    is LocationCheckResult.Unavailable -> {
+                        _uiMessage.emit("📍 ${locCheck.reason}")
+                        return@launch
+                    }
+                }
+                val res = eobsRepository.submitNewObservation(
+                    config = _eobsGatewayConfig.value,
+                    token = _eobsToken.value,
+                    reporter = user,
+                    contractor = contractor,
+                    location = location,
+                    description = description,
+                    findingType = findingType,
+                    hazardType = hazardType,
+                    severity = severity,
+                    correctiveAction = correctiveAction,
+                    dueDate = dueDate,
+                    assignedTo = assignedTo,
+                    capturedEvidence = capturedEvidence,
+                    locationFix = locationFix,
+                    entryFlag = entryFlag,
+                    incidentDate = incidentDate,
+                    lateEntryReason = lateEntryReason
+                )
+                if (res.isSuccess) {
+                    val saved = res.getOrThrow()
+                    if (assignedTo.isNotBlank()) {
+                        database.lsrDao().insertNotification(
+                            AppNotification(
+                                title = "e.Obs PIC: ${saved.observationId}",
+                                message = "$assignedTo ditugaskan sebagai PIC untuk $hazardType di $location ($contractor).",
+                                type = "PIC_ASSIGNMENT",
+                                ruleId = saved.observationId,
+                                senderName = user.name,
+                                recipientName = assignedTo,
+                                timestamp = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    _uiMessage.emit(
+                        if (saved.isSynced)
+                            (if (_appLanguage.value == AppLanguage.ID) "Observasi ${saved.observationId} berhasil dikirim!" else "Observation ${saved.observationId} submitted!")
+                        else
+                            (if (_appLanguage.value == AppLanguage.ID) "Disimpan ke antrean offline e.Obs." else "Saved to e.Obs offline queue.")
+                    )
+                    onSuccess()
+                    refreshEObsFeedInternal(_eobsGatewayConfig.value, reset = true)
+                    refreshEObsTrackerInternal(_eobsGatewayConfig.value)
+                } else {
+                    _uiMessage.emit(res.exceptionOrNull()?.message ?: "Gagal mengirim observasi.")
+                }
+            } finally {
+                _eobsIsSubmitting.value = false
+            }
+        }
+    }
+
+    fun updateEObsObservationAction(
+        entity: EObsObservationEntity,
+        newStatus: String,
+        notes: String,
+        rating: Int = 0,
+        capturedEvidence: CapturedEvidenceResult? = null,
+        onDone: () -> Unit = {}
+    ) {
+        if (_eobsIsSubmitting.value) return
+        val actor = _eobsUser.value?.name ?: _inspectorName.value.ifBlank { "Inspector" }
+        _eobsIsSubmitting.value = true
+        viewModelScope.launch {
+            try {
+                val locCheck = LocationGuard.acquireVerifiedLocation(getApplication())
+                val locationFix = when (locCheck) {
+                    is LocationCheckResult.VerifiedFix -> locCheck
+                    is LocationCheckResult.MockDetected -> {
+                        _uiMessage.emit("🚨 ${locCheck.message}")
+                        return@launch
+                    }
+                    is LocationCheckResult.Unavailable -> {
+                        _uiMessage.emit("📍 ${locCheck.reason}")
+                        return@launch
+                    }
+                }
+                val res = eobsRepository.updateObservationAction(
+                    config = _eobsGatewayConfig.value,
+                    token = _eobsToken.value,
+                    entity = entity,
+                    newStatus = newStatus,
+                    notes = notes,
+                    rating = rating,
+                    actorName = actor,
+                    locationFix = locationFix,
+                    capturedEvidence = capturedEvidence
+                )
+                if (res.isSuccess) {
+                    _uiMessage.emit(
+                        if (_appLanguage.value == AppLanguage.ID) "Event status baru ditambahkan ke Audit Ledger ($newStatus)." else "New status event appended to Audit Ledger ($newStatus)."
+                    )
+                    onDone()
+                    refreshEObsTrackerInternal(_eobsGatewayConfig.value)
+                } else {
+                    _uiMessage.emit(res.exceptionOrNull()?.message ?: "Gagal memperbarui observasi.")
+                }
+            } finally {
+                _eobsIsSubmitting.value = false
+            }
+        }
+    }
+
+    fun sendEObsReminder(observationId: String) {
+        val sender = _eobsUser.value?.name ?: _inspectorName.value.ifBlank { "HSE Inspector" }
+        viewModelScope.launch {
+            val res = eobsRepository.sendReminder(_eobsGatewayConfig.value, _eobsToken.value, observationId, sender)
+            _uiMessage.emit(res.getOrElse { it.message ?: "Gagal mengirim pengingat." })
+        }
+    }
+
+    fun flushEObsOutbox() {
+        val user = _eobsUser.value ?: return
+        viewModelScope.launch {
+            val count = eobsRepository.flushPendingOutbox(_eobsGatewayConfig.value, _eobsToken.value, user)
+            if (count > 0) {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) "$count observasi offline tersinkronkan." else "$count offline observations synced."
+                )
+                refreshEObsFeedInternal(_eobsGatewayConfig.value, reset = true)
+            }
+        }
+    }
+
+    fun exportChecklistJson(): String = checklistStore.exportAsJson()
+
+    fun importChecklistJson(json: String): Boolean {
+        val result = checklistStore.importFromJson(json)
+        viewModelScope.launch {
+            if (result.isSuccess) {
+                val count = result.getOrNull()?.size ?: 0
+                _uiMessage.emit("${AppStrings.get("import_success", _appLanguage.value)} $count ${AppStrings.get("import_items_count", _appLanguage.value)}")
+            } else {
+                _uiMessage.emit(AppStrings.get("import_error", _appLanguage.value))
+            }
+        }
+        return result.isSuccess
+    }
+
+    fun resetChecklistToDefault() {
+        checklistStore.resetToDefault()
+        viewModelScope.launch {
+            _uiMessage.emit(AppStrings.get("reset_default_btn", _appLanguage.value))
+        }
+    }
+
+    fun getSampleTemplateJson(): String = checklistStore.getSampleTemplateJson()
+
     companion object {
+        fun resolveContextFormModule(activeFeedModule: FeedModule): FeedModule = activeFeedModule
+
         // SHA-256 of default Admin Database Setup password (never stored in plain text)
         const val DEFAULT_ADMIN_PASSWORD_HASH =
             "a641a87f7d42b81817a4eaf9bbd58b5d4fa062235037b83505596432c5b8b09a"

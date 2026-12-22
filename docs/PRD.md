@@ -1,26 +1,29 @@
 # Product Requirements Document (PRD)
 
-## Project Title: HSE Life-Saving Rules (LSR) Inspector
-**Classification**: Enterprise Safety Management & Field Audit System  
-**Baseline Version**: 2.2 (RBAC/SoD, GAS v3.2, Cursor-Based Pagination & Multi-Layer Smart Caching)  
+## Project Title: HSSE.Tech — E.OBS & Life-Saving Rules (LSR) Inspector
+**Classification**: Enterprise Safety Management, Anti-Tamper Field Audit & Safety Observation System  
+**Baseline Version**: Architecture 2.4 / App Version 1.1 (`versionCode = 2`)  
 **Standard Compliance**: IOGP Report 459 / OSHA 1910 & 1926 Standards  
 **Application ID**: `com.lowerzakum.lsr`  
-**Maintainer**: Lower Zakum HSSE Operations Technology
+**Maintainer**: HSSE.Tech / Lower Zakum HSSE Operations Technology
 
 ---
 
 ## 1. Executive Summary & Problem Statement
 
 ### 1.1 Background
-Dalam industri berisiko tinggi seperti minyak & gas (*upstream/downstream*), pertambangan, dan konstruksi berat, pelanggaran terhadap aturan keselamatan dasar adalah penyebab utama 90% insiden fatalitas dan cacat tetap (*Lost Time Injury* / LTI). International Association of Oil & Gas Producers (IOGP) merumuskan **9 Life-Saving Rules (LSR)** untuk memitigasi risiko tersebut.
+Dalam industri berisiko tinggi (*Oil & Gas, Petrochemical, Mining, Heavy Construction*), pelanggaran terhadap Life-Saving Rules dan kondisi/tindakan tidak aman (*UA/UC*) menjadi penyebab utama insiden fatalitas. Sistem pengawasan HSSE di lapangan tidak hanya butuh kecepatan input offline, tetapi juga **jaminan integritas bukti audit** agar laporan tidak dapat dimanipulasi.
 
 ### 1.2 Core Problem
-1. **Audit Kertas Lambat & Rawan Hilang**: Inspeksi berbasis formulir fisik memakan waktu berhari-hari untuk direkap dan seringkali data temuan kritis terlambat dieskalasi ke manajemen rig/fasilitas.
-2. **Ketiadaan Konektivitas Lapangan**: Lokasi operasi (*offshore platform, tank farm, remote wellhead*) minim sinyal internet, menyebabkan aplikasi berbasis web murni gagal bekerja.
-3. **Ketiadaan Akuntabilitas PIC**: Temuan K3 (*non-conformance*) seringkali tidak memiliki batas waktu remediasi dan penanggung jawab (*Person in Charge*) yang jelas.
+1. **Audit Kertas & Sistem Lama Rawan Manipulasi**: Foto lama dapat diunggah ulang dari galeri, koordinat dapat dipalsukan dengan aplikasi *Fake GPS*, waktu kejadian bisa di-*backdate* diam-diam, dan temuan sensitif berisiko dihapus atau diubah secara historis.
+2. **Ketiadaan Konektivitas Lapangan**: Lokasi operasi (*offshore platform, tank farm, remote wellhead*) minim sinyal internet, sehingga aplikasi berbasis web murni gagal bekerja.
+3. **Ketiadaan Akuntabilitas PIC & Terpecahnya Modul**: Observasi harian (`e.Obs`) dan audit `LSR` sering terpisah aplikasi tanpa pelacakan SLA dan penugasan PIC terpadu.
 
 ### 1.3 Solution
-**HSE LSR Inspector** adalah aplikasi Android *offline-first* dengan sinkronisasi dual-cloud yang memandu personil K3 melakukan audit kepatuhan 42 poin standar IOGP/OSHA secara cepat, mencatat deviasi lapangan secara instan beserta bukti foto, serta mengkalkulasi indeks keselamatan fasilitas secara real-time.
+**HSSE.Tech (`e.Obs` & `LSR`)** adalah aplikasi Android *offline-first* dengan **Arsitektur Anti-Manipulasi & Auditability 3 Lapis**:
+- **Lapis Input**: Kamera langsung CameraX + Anti-Fake GPS + watermark piksel permanen + EXIF + waktu terkunci (*read-only*) dan mode eksplisit `LATE ENTRY`.
+- **Lapis Transmisi & Penyimpanan Lokal**: Enkripsi AES-256-GCM (Android Keystore), HTTPS TLS 1.3 + tanda tangan HMAC-SHA256, private vault terisolasi, dan aturan ketat *Append-Only* (tanpa penghapusan histori).
+- **Lapis Database & Audit**: `photo_sha256`, rantai hash SHA-256 (`prev_hash -> record_hash`), serta fitur verifikasi end-to-end **`Verify Integrity`** di dalam aplikasi.
 
 ---
 
@@ -28,78 +31,99 @@ Dalam industri berisiko tinggi seperti minyak & gas (*upstream/downstream*), per
 
 | Persona | Peran | Kebutuhan Utama |
 | :--- | :--- | :--- |
-| **Lead HSE Inspector** | Pemimpin audit keselamatan fasilitas | Memerlukan alur survei cepat, tombol jawaban lapangan ergonomis, pencatatan deviasi, penugasan PIC, dan laporan otomatis. |
-| **Rig / Field Supervisor** | Pengawas mekanikal/listrik rig | Memerlukan transparansi daftar temuan di areanya, notifikasi risiko kritis, dan kemampuan memperbarui bukti penutupan temuan (*Close Finding*). |
-| **Safety Officer / Assessor** | Auditor harian | Melakukan survei berkala, memilih proyek aktif (`Lower Zakum Offshore Operations`), dan menyimpan draf lokal saat koneksi terputus. |
-| **Corporate HSSE Management** | Manajemen eksekutif | Memerlukan ringkasan kepatuhan (Compliance Score Index), statistik risiko terbuka, dan ekspor spreadsheet terpadu via Google Apps Script. |
+| **Lead HSE Inspector** | Pemimpin audit keselamatan & investigator | Audit cepat 42 rules + `e.Obs`, jaminan foto bukti sah (*live CameraX + GPS*), dan alat audit **`Verify Integrity`** untuk memeriksa keaslian rantai hash. |
+| **Rig / Field Supervisor** | Pengawas mekanikal/elektrikal/operasi | Memantau feed terpadu `All Activity`, memfilter isu terbuka di areanya, dan mengajukan tindakan korektif PIC menggunakan kamera vault. |
+| **Safety Officer / Assessor** | Auditor harian lapangan | Mencatat temuan `e.Obs`/`LSR` secara offline, menggunakan mode `LATE ENTRY` bila pelaporan tertunda karena kondisi darurat/blank-spot, dan melampirkan alasan resmi. |
+| **Corporate HSSE Management** | Manajemen eksekutif & auditor kepatuhan | Memerlukan KPI *Close-Out Rate*, Tracker `e.Obs`, jaminan *Segregation of Duties*, serta log `Audit_Ledger` yang tidak dapat dihapus atau dimanipulasi. |
 
 ---
 
 ## 3. Product Scope & Functional Requirements
 
-### Module 1: Enterprise Gateway & Identity (`LoginGateScreen`)
-- **FR-1.1**: Autentikasi Kredensial nyata via Firebase Authentication (`lowerzakum-482af` Email/Password) dan/atau Google Apps Script `user` sheet, dengan verifikasi kata sandi wajib (tanpa bypass login).
-- **FR-1.2**: Daftar Akun Terdaftar real-time dari Cloud Firestore / GAS (pemilihan akun hanya melakukan autofill email ke formulir masuk).
-- **FR-1.3**: Pendaftaran akun personil baru dengan atribut: Nama Lengkap, Email, Perusahaan, Jabatan, dan Sertifikasi K3 (NEBOSH/AK3/OSHA).
-- **FR-1.4**: Reset password instan via Firebase Auth email serta *Admin Database Setup Lock* (SHA-256 + lockout 30 detik setelah 5x salah) dengan sinkronisasi global `system/config`.
-- **FR-1.5**: Pengalih bahasa pra-login (ID 🇮🇩 / EN 🇬🇧) di gateway autentikasi.
+### Module 1: Enterprise Gateway, Splash & Identity (`HsseSplashScreen` & `LoginGateScreen`)
+- **FR-1.1**: Splash screen bersih (`HsseSplashScreen`) dengan logo helm hijau `#059669` + setengah roda gigi `#262626` berputar 360° tanpa progress bar, branding `HSSE.Tech`, dan footer `© 2025 HSSE.Tech • Version 1.1`.
+- **FR-1.2**: Autentikasi via Firebase Auth (`lowerzakum-482af`) dan/atau Google Apps Script `user` sheet (wajib kata sandi), ditambah 3 **Akun Dummy 1-Tap** (`inspector@hsse.demo`, `pic@hsse.demo`, `admin@hsse.demo`) untuk pengujian alur lokal sebelum terhubung ke server produksi.
+- **FR-1.3**: Pengaturan URL database/gateway wajib menggunakan **HTTPS** (`https://`), dengan Admin Setup Lock SHA-256 (lockout 30 detik setelah 5x gagal) dan sinkronisasi global `system/config`.
+- **FR-1.4**: Pengalih bahasa pra-login (`ID 🇮🇩` / `EN 🇬🇧`).
 
-### Module 2: Beranda & Workspace Management (`DashboardScreen`)
-- **FR-2.1**: Header ringkas bebas tumpang-tindih (Logo, Judul, dan satu *Account Pill* yang menavigasi langsung ke `Pengaturan -> Profil & Akun` atau dialog autentikasi).
-- **FR-2.2**: Workspace Proyek Firestore aktif (`Lower Zakum Offshore Operations` dibuat otomatis jika koleksi `projects` masih kosong) beserta *Project Selection Dialog*.
-- **FR-2.3**: 4 Kartu KPI Utama: Total Audit, Rata-rata Skor Kepatuhan, Temuan Terbuka (*Open Findings*), dan Risiko Kritis (*Critical Hazards*).
-- **FR-2.4**: Form metadata inspeksi: Nama Inspektur dan Area/Lokasi Kerja.
-- **FR-2.5**: Pemilih Cakupan Modul LSR (*Applicable LSR Scope*): Filter audit berdasarkan modul spesifik atau pilih semua (7 modul / 42 Rules).
-- **FR-2.6**: Deteksi Draf Aktif: Menyediakan opsi "Lanjutkan Inspeksi Aktif" atau "Reset Draft".
+### Module 2: Beranda, Navigasi Bersih & Workspace Management (`DashboardScreen` & `HsseSidebarDrawer`)
+- **FR-2.1**: Header ringkas (`☰ HSSE Tech` | Bell Notifikasi | Avatar Profil) dan Sidebar Drawer terpusat (`Verify Integrity`, `e.Obs Form`, `LSR Form`, `Modules`, `Cloud Sync & Gateway`, `Alerts`, Tema `System/Light/Dark`, Bahasa `ID/EN`, `GAS Guide`, `Support` WhatsApp direct, `About`, `Logout`).
+- **FR-2.2**: **3-Item Bottom Bar dengan Floating `+` CTA**: `ACTIVITY` (kiri), tombol `+` kontekstual Form **e.Obs / LSR** (tengah), dan `DASHBOARD` (kanan).
+- **FR-2.3**: Workspace Proyek Firestore aktif (`Lower Zakum Offshore Operations`), KPI terpadu, shortcut `Verify Integrity • SHA-256 Chain`, dan filter modul.
 
-### Module 3: Survey & Audit Engine (`SurveyView`)
-- **FR-3.1**: Navigasi berurutan pertanyaan checklist dengan *Progress Bar* dan *Quick-Jumper Matrix Strip*.
-- **FR-3.2**: Tombol jawaban tri-state ergonomis (`56dp`, *single-line non-wrapping*): **YA (Patuh)**, **TIDAK (Temuan)**, dan **N/A** dengan dukungan *haptic feedback* opsional.
-- **FR-3.3**: Real-time Compliance Score Calculation: Skor kepatuhan dihitung dinamis `(Total YES / (Total YES + Total NO)) * 100%`.
-- **FR-3.4**: Catatan Deviasi, Quick Observation Tags & Penugasan PIC dari daftar anggota proyek.
-- **FR-3.5**: Konfirmasi Selesai & Ringkasan Hasil sebelum penyimpanan permanen ke Room DB & Cloud.
+### Module 3: LSR Survey & Audit Engine (`SurveyView` & `SubmitConfirmationDialog`)
+- **FR-3.1**: Navigasi berurutan 42 aturan (7 modul IOGP 459 / OSHA) dengan *Quick-Jumper Matrix Strip* dan auto-save draf ke Room.
+- **FR-3.2**: Tombol jawaban tri-state ergonomis (`56dp`, single-line): **YA (Patuh)**, **TIDAK (Temuan)**, dan **N/A** + *haptic feedback* opsional.
+- **FR-3.3**: Skor kepatuhan real-time: `round((YES / (YES + NO)) * 100%)`.
+- **FR-3.4**: `SubmitConfirmationDialog` menjalankan cek GPS langsung (`LocationGuard`)—memblokir submit jika GPS mati atau terdeteksi Mock GPS—serta menyediakan toggle **`Late Entry Mode`** (`incident_date` + `late_entry_reason`) tanpa mengubah `captured_at`.
 
-### Module 4: Non-Conformance & Findings Engine (`FindingsScreen` & `FindingDetailScreen`)
-- **FR-4.1**: Pencatatan otomatis setiap jawaban "NO" menjadi item temuan K3, ditampilkan via **Infinite Scroll Cursor-Based Pagination** (batch `25` item, prefetching **75%**, skeleton loader, & retry footer tahan error).
-- **FR-4.2**: Klasifikasi aturan kritis (*Critical Hazard*), indikator **SLA otomatis** (24 jam Kritis / 72 jam Tinggi), serta pencarian debounced (300ms) & multi-filter (`Date`, `User`, `Type LSR`, `Company`, `Location`).
-- **FR-4.3**: Siklus Hidup Status Temuan: `OPEN` -> `ACTION_SUBMITTED / IN_REVIEW` -> `CLOSED` / `REOPENED` dengan penegakan **RBAC & Segregation of Duties** (PIC dilarang menutup temuannya sendiri).
-- **FR-4.4**: Penugasan PIC, lampiran foto bukti lapangan (`EvidencePhotoHelper`), pengajuan tindakan korektif, serta verifikasi & rating kepuasan auditor (1–5 bintang).
-- **FR-4.5**: **Komunikasi & Pengingat Langsung Lintas Pengguna**: Mengirim pesan chat (`COMMENT`) dan *push reminder* (`REMINDER_PING`) ke PIC/Auditor yang tersinkronisasi real-time lewat Firestore & FCM.
-- **FR-4.6**: **Ekspor Laporan**: Ekspor PDF A4 per audit dan ekspor batch CSV temuan (dengan proteksi *formula injection*) via `FileProvider`.
+### Module 4: Unified Activity Feed, `e.Obs` & Findings (`UnifiedActivityScreen`, `EObsScreen`, `FindingsScreen`, `FindingDetailScreen`)
+- **FR-4.1**: **Unified Activity Feed** menggabungkan temuan LSR dan observasi `e.Obs` dalam 1 feed berbadge asal (`LSR` / `e.Obs`), lengkap dengan tombol sirkular **Refresh** & **Filter**, pill status, *75% infinite scroll cursor pagination*, dan *Sleek Search*.
+- **FR-4.2**: **Formulir `e.Obs` & Dual-Gateway**: Mendukung pemilihan **Cloudflare SaaS Gateway** atau **Own GAS (HTTPS `/exec`)**, **AI HSE Assist**, filter ketat *Assign To* per perusahaan kontraktor, kolom **`Captured At (Locked Device Clock)`** *read-only*, **`Late Entry Mode`**, dan **CameraX Vault** (tanpa picker tanggal manual & tanpa galeri).
+- **FR-4.3**: **Siklus Hidup Append-Only & Segregation of Duties (SoD)**: `OPEN` -> `ACTION_SUBMITTED / IN_REVIEW` -> `CLOSED` / `REOPENED` + rating 1–5 bintang. Seluruh fitur hapus (`DELETE`) ditiadakan; header detail menampilkan badge `APPEND-ONLY` dan kartu `CRYPTOGRAPHIC AUDIT PROOF`. PIC dilarang menutup temuannya sendiri (ditegakkan di UI dan `firestore.rules`).
+- **FR-4.4**: **Komunikasi Langsung & Ekspor**: Chat (`COMMENT`) & pengingat (`REMINDER_PING`) lintas pengguna via Firestore/FCM, serta ekspor PDF A4 & CSV (dilindungi anti-formula injection).
 
-### Module 5: Aktivitas & Riwayat Audit (`FeedScreen`)
-- **FR-5.1**: Sub-tab **Notifikasi & Alert** untuk pemberitahuan tugas PIC, verifikasi, pesan langsung, dan pengingat real-time dengan lencana (*badge*) belum dibaca & deduplikasi `remoteId`.
-- **FR-5.2**: Sub-tab **Aktivitas / Laporan Audit** untuk riwayat inspeksi dengan **cursor pagination** `(timestamp, id)` (75% prefetching), pengelompokan tanggal (`Hari Ini` / `Minggu Ini` / `Sebelumnya`), dan banner antrean sinkronisasi offline (*Sync Now*).
-- **FR-5.3**: **Sleek Search & Multi-Dimensional Filter (`ActivityFilterBottomSheet`)**: Pencarian teks + penyaringan berdasarkan Rentang Tanggal, Pengguna, Tipe LSR, Perusahaan, dan Lokasi.
+### Module 5: Anti-Manipulation, Cryptographic Vault & Integrity Verification *(Lapis Keamanan Inti)*
+- **FR-5.1 — Live CameraX Vault Only (`CameraXCaptureDialog`)**: Semua pengambilan foto bukti (LSR & `e.Obs`) wajib melalui kamera langsung CameraX dalam aplikasi. Unggah galeri dan kamera eksternal dilarang dan dihapus.
+- **FR-5.2 — Anti-Fake GPS (`LocationGuard`)**: Shutter kamera dan submit laporan diblokir secara otomatis apabila `location.isMock` / `isFromMockProvider` terdeteksi atau GPS tidak tersedia.
+- **FR-5.3 — Permanent Pixel Watermark + EXIF + Private Vault (`EvidencePhotoHelper`)**: Setiap foto otomatis dibakar stempel permanen (`HSSE.Tech | recordId | status | entryFlag`, `CAP / SAT` UTC, `Lat/Lng ±Acc`), disematkan EXIF GPS & timestamp, disimpan hanya di `filesDir/evidence_vault/`, dan dihitung `photo_sha256`.
+- **FR-5.4 — Keystore Encryption & Signed HTTPS (`SecurityVault` & `SecurityNetworkClient`)**: Token, kredensial gateway, dan `AuditLedgerEvent.encryptedPayload` dienkripsi menggunakan **Android Keystore AES-256-GCM**. Seluruh lalu lintas HTTP non-HTTPS diblokir (`cleartextTrafficPermitted="false"`), dan request POST/PUT ditandatangani dengan **HMAC-SHA256** (`X-Signature`, `X-Request-Timestamp`).
+- **FR-5.5 — SHA-256 Hash Chaining (`AntiTamperCrypto`)**: Setiap pembuatan dan pembaruan status `LSR` / `e.Obs` menambahkan baris baru ke `audit_ledger_events` dengan `prev_hash -> record_hash` sejak `GENESIS_HASH`, dan disinkronkan ke Firestore `audit_ledger` serta GAS v4.0 `Audit_Ledger`.
+- **FR-5.6 — Layar `Verify Integrity` (`IntegrityVerifierScreen`)**: Auditor dapat membuka menu **Verify Integrity** dari Sidebar atau Dashboard untuk menghitung ulang seluruh rantai hash lokal, memverifikasi `photo_sha256` pada file vault, dan mengaudit selisih `captured_at` vs `gps_time` vs `server_received_at` dengan hasil **`VERIFIED / AUDITABLE`** atau **`TAMPERED`** (beserta detail kegagalan per baris).
 
 ### Module 6: Centralized Settings Hub (`SettingsScreen` & `ProfileScreen`)
-Pusat pengaturan terstruktur standar Android (`AppNavTab.SETTINGS`) yang memisahkan sub-halaman secara rapi:
-- **FR-6.1 — Profil & Akun Inspektur (`ProfileAccountContent`)**: Status Firebase Auth, ganti akun, keluar akun (*Sign Out*), dan edit Perusahaan, Jabatan, serta Sertifikasi K3.
-- **FR-6.2 — Modul Inspeksi LSR**: Aktivasi/nonaktif per modul LSR secara terpusat dan akses ke pengelola checklist kustom JSON (Import/Export/Reset).
-- **FR-6.3 — Cloud & Workspace**: Switcher Workspace Proyek Firestore, sinkronisasi ulang data cloud, konfigurasi Google Apps Script Webhook URL + *Setup Guide*, dan Firebase Realtime Database (`lowerzakum-482af`) + uji koneksi.
-- **FR-6.4 — Bahasa Aplikasi & Tema (`AppThemeMode`)**: Pemilih bahasa (`🇮🇩 Indonesia` / `🇬🇧 English`) serta pemilih tema (`Sistem` / `Terang` / `Gelap` obsidian kontras tinggi) di dalam Settings.
-- **FR-6.5 — Notifikasi & Pengingat**: Toggle terpersisten untuk alert penugasan PIC, peringatan risiko fatal, pengingat draft aktif, dan *haptic feedback* saat survei.
-- **FR-6.6 — Pusat Bantuan & Dukungan**: Panduan Google Apps Script, ringkasan standar IOGP 459 & OSHA, salin info diagnostik sistem, dan kontak dukungan HSE.
-- **FR-6.7 — Tentang Aplikasi & Versi**: Informasi versi dinamis (`BuildConfig.VERSION_NAME` & `VERSION_CODE`), Application ID, Firebase Project ID, arsitektur penyimpanan, dan catatan rilis.
+- Profil & Akun Inspektur, Modul LSR (42 rules & custom checklist JSON), Cloud & Workspace (Firestore + GAS HTTPS + `e.Obs` Dual-Gateway), Bahasa (`ID`/`EN`), Tema (`Sistem`/`Terang`/`Gelap`), Notifikasi & Haptic, Bantuan & Support WhatsApp, dan Tentang Aplikasi (`v1.1`).
 
 ---
 
 ## 4. Kepatuhan Standar K3: 42 Rules Checklist Taxonomy
-
-Inspeksi mencakup **7 modul aktif (42 aturan)** berbasis standar internasional IOGP Report 459 & OSHA:
-1. **Bekerja di Ketinggian (*Working at Height*)** — 6 aturan (Full body harness, scaffolding green tag, guardrail, tool lanyard, drop zone barricade, rescue plan).
-2. **Ruang Terbatas (*Confined Space Entry*)** — 6 aturan (Entry permit & blinding, atmospheric gas test, standby attendant, ventilasi mekanis, peralatan rescue, komunikasi dua arah).
-3. **Isolasi Energi / LOTO (*Energy Isolation*)** — 6 aturan (Isolation plan, LOTO pribadi, zero energy verification, energy release, verifikasi peralatan pengujian, manajemen perubahan isolasi).
-4. **Pengangkatan Mekanis (*Safe Mechanical Lifting*)** — 6 aturan (Lifting plan & sertifikat operator/rigger, inspeksi crane & rigging gear, barikade radius ayun, tag line, batas angin/cuaca, larangan melintas di bawah beban).
-5. **Pekerjaan Galian (*Excavation Safety*)** — 6 aturan (Izin galian & deteksi utilitas bawah tanah, shoring/sloping/benching, akses tangga aman, jarak penumpukan tanah, inspeksi harian pasca hujan, kontrol lalu lintas sekitar galian).
-6. **Pekerjaan Panas (*Hot Work*)** — 6 aturan (Hot work permit, uji gas mudah terbakar, pembersihan bahan mudah terbakar 11m/fire blanket, fire watch terlatih, APAR siap pakai, kelayakan kabel/peralatan las).
-7. **Pembukaan Jalur & Bypass (*Line Break & Bypassing Safety Controls*)** — 6 aturan (Izin pembukaan jalur & depresurisasi, APD khusus zat berbahaya, otorisasi manajemen untuk bypass kontrol kritis, log & tanda peringatan bypass aktif, pemulihan sistem pasca kerja, komunikasi lintas shift).
+7 modul aktif (42 aturan) berbasis standar **IOGP Report 459 & OSHA**:
+1. **Working at Height** (6 aturan)
+2. **Confined Space Entry** (6 aturan)
+3. **Energy Isolation / LOTO** (6 aturan)
+4. **Safe Mechanical Lifting** (6 aturan)
+5. **Excavation Safety** (6 aturan)
+6. **Hot Work** (6 aturan)
+7. **Line Break & Bypassing Safety Controls** (6 aturan)
 
 ---
 
-## 5. Non-Functional Requirements (NFR)
+## 5. Spesifikasi Form Observasi & AI HSE Assist
 
-- **Performance & Memory Safety**: Waktu rendering antar layar `< 16ms` (60/120fps mulus pada Compose), tampil instan `< 100ms` dari Room L2 (`AppDatabase` v6), batas memori L1 maks. `250` item aktif + `LruCache(200)` detail, dan `PersistentCacheSettings` 100 MB.
-- **Offline Reliability & Smart Cache Eviction**: 100% fungsionalitas inspeksi, penyimpanan draf, dan antrean outbox `WorkManager` (`SyncWorker`) berjalan tanpa internet; `CacheEvictionWorker` memangkas temuan `CLOSED` tersinkronisasi > 7 hari, notifikasi dibaca > 30 hari, dan cache foto > 50 MB secara aman.
-- **Data Integrity**: Menggunakan SQLite Room **v6** ACID transaction (`MIGRATION_3_4`, `MIGRATION_4_5`, `MIGRATION_5_6` non-destruktif) untuk mencegah inkonsistensi atau kehilangan data saat crash.
-- **Accessibility**: Mendukung ukuran teks dinamis, rasio kontras warna min **4.5:1 (WCAG AA)** di mode terang & gelap obsidian, dan target sentuh min **48x48dp**.
+### A. Urutan Field pada Card *Observation Info*
+1. **Contractor** (`#contractor`): Wajib dipilih pertama. Mengubah Contractor otomatis memicu `handleContractorChange()` (me-reset pilihan PIC lama yang tidak sesuai perusahaan baru dan memuat daftar personil perusahaan terkait).
+2. **Location** (`#location`): Lokasi temuan / area kerja dari master dropdown (mendukung input lokasi khusus jika diperlukan).
+3. **Date & Time** (`#date`):
+   - **Default (Toggle OFF — `Auto: Current`)**: Terisi otomatis dengan timestamp real-time perangkat (`capturedAt`, *read-only*), dan dikunci ulang tepat ke waktu saat foto diambil/laporan dikirim (*Anti-Backdate*).
+   - **Toggle ON (`Late Entry / Custom`)**: Membuka input tanggal/waktu kejadian (`incidentDate`) dan alasan keterlambatan (`lateEntryReason`) apabila pelaporan tertunda (mis. *offshore blind-spot*), dengan tetap mengunci `capturedAt` ke waktu real-time perangkat untuk kepatuhan audit anti-manipulasi.
+4. **Observation Detail** (`#description`): Deskripsi temuan lapangan (maks. **500 karakter** dengan penghitung aktif). Di samping labelnya terdapat tombol **AI HSE Assist** (`#btnAiAnalyze`).
+5. **Type of Finding** (`#findingType`): Terhubung ke `handleFindingTypeChange()` dengan 5 tipe kanonik:
+   - **Negatif (`Auto: Open`)**: `Unsafe Action`, `Unsafe Condition`, `Nearmiss` — **wajib** memilih tingkat keparahan (`Minor`, `Major`, atau `Serious`).
+   - **Positif (`Auto: Closed`)**: `Safe Action`, `Safe Condition` (serta kompatibel mundur dengan data historis `Positive Observation`) — menyembunyikan pilihan `Minor/Major/Serious` dan otomatis tercatat aman (`severity = "Positive"`, `status = "Closed"`).
+6. **Type of Hazard** (`#hazardType`): Kategori bahaya kerja (`Working at Height`, `Lifting Operations`, `Hot Work`, `Electrical`, `Confined Space`, `Housekeeping`, `PPE`, `Other`).
+7. **Corrective Action & Due Date**: Rencana tindakan perbaikan (maks. **400 karakter**) dan batas waktu penyelesaian.
+
+### B. Filter *Assign To* Berdasarkan Company (`populateAssignees`)
+- Dropdown **Assign To** (`#assignedTo`) **hanya menampilkan user dari company yang sesuai dengan `#contractor` yang dipilih** (dicocokkan melalui `EObsTrackerStats.isSameCompany(userCompany, selectedContractor)` dari `userList` / `hse_userList`).
+- Jika `#contractor` belum dipilih, `#assignedTo` dinonaktifkan (`enabled = false`) dengan placeholder `"Pilih Kontraktor terlebih dahulu..."` / `"Select Contractor first..."`.
+- Pada mode Edit / detail historis, nilai `assignedTo` lama tetap dipertahankan agar kompatibel dengan data historis.
+
+### C. AI HSE Assist (`action: 'aiAssist'` via Groq) & Skala Warna Severity
+- Mengirim `description`, `contractor`, `location`, serta daftar opsi aktif `findingTypes`, `hazardTypes`, dan `severities` ke `POST /api/gateway` (atau Groq Direct pada mode Own GAS).
+- Backend memanggil Groq (`openai/gpt-oss-120b`, `response_format: { type: 'json_object' }`) dengan persona **Senior HSE Expert & Master Workplace Hazard Observer**.
+- Memperbaiki typo/tata bahasa teks observasi (`refinedDescription`, maks. 500 karakter) dan mengisi otomatis `#findingType`, `#hazardType`, `#severity`, serta `#correctiveAction` (`recommendationAction`, maks. 400 karakter), lalu memicu logika `handleFindingTypeChange()` agar aturan `Auto: Open` vs `Auto: Closed` tetap berjalan konsisten.
+- **Skala Warna Badge Severity** (`severityColor` / `getSeverityBadgeClass`):
+  - `Minor`: **Kuning** (`#EAB308`)
+  - `Major`: **Oranye** (`#EA580C`)
+  - `Serious`: **Merah** (`#DC2626`)
+  - `Safe Action` / `Safe Condition` / `Positive Observation`: **Hijau** (`#059669`)
+
+---
+
+## 6. Non-Functional Requirements (NFR)
+
+- **Tamper-Evidence & Auditability**: 100% perubahan status tercatat *append-only* pada `audit_ledger_events`; modifikasi 1 karakter metadata atau 1 piksel foto vault akan langsung mengubah `recordHash` / `photoSha256` dan terdeteksi `TAMPERED` oleh `Verify Integrity`.
+- **Transport & Storage Security**: Zero cleartext HTTP (`TLS 1.3` mandatory), enkripsi at-rest `AES-256-GCM` via Android Keystore, dan isolasi foto di `filesDir/evidence_vault/`.
+- **Performance & Memory Safety**: Render Compose 60/120fps, tampil instan `< 100ms` dari Room L2 (`AppDatabase` v8), L1 window maks `250` item + `LruCache(200)`, dan Firestore `100 MB` persistent cache.
+- **Offline Reliability**: 100% inspeksi, pencatatan observasi `e.Obs`, kamera vault, hash chaining lokal, dan outbox `SyncWorker` beroperasi penuh tanpa internet.
+- **Accessibility**: Rasio kontras min **4.5:1 (WCAG AA)** dan target sentuh lapangan min **48x48dp** (tombol survei **56dp**).

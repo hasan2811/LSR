@@ -1,22 +1,19 @@
 # AI Development & Vibecoding Guide
 
-Panduan ini ditujukan bagi AI coding agent (Antigravity, Cursor, Claude Code, GitHub Copilot) dan insinyur perangkat lunak untuk mengembangkan, memelihara, dan menambahkan fitur baru pada basis kode **HSE LSR Inspector** dengan kecepatan tinggi (*vibecoding*) tanpa menimbulkan hutang teknis (*technical debt*).
+Panduan ini ditujukan bagi AI coding agent (Antigravity, Cursor, Claude Code, GitHub Copilot) dan insinyur perangkat lunak untuk mengembangkan, memelihara, dan men-debug basis kode **HSSE.Tech (`e.Obs` & `LSR`)** dengan kecepatan tinggi (*vibecoding*) tanpa merusak **Arsitektur Anti-Manipulasi 3 Lapis**.
 
 ---
 
-## 1. Aturan Emas Ponytail untuk AI Agent
+## 1. Aturan Emas Ponytail & Anti-Tamper untuk AI Agent
 
-Saat diminta melakukan tugas pemrograman pada repository ini:
-
-1. **Pragmatic Senior Engineer Persona**: Jangan pernah menulis kode yang tidak diminta. Pilihan paling sederhana yang menyelesaikan masalah secara tuntas adalah pilihan terbaik.
-2. **Reuse Sebelum Create**:
-   - Selalu cek apakah helper, warna tema, atau komponen sudah ada di `com.example.ui.components` atau `com.example.ui.theme`.
-   - Gunakan komponen yang sudah ada (`HseBrandLogo`, `HseBrandBadge`, `StandardActionScreen`).
-3. **Surgical Diffs**:
-   - Jangan menulis ulang seluruh file jika hanya mengubah satu fungsi.
-   - Gunakan tool penggantian berbasis baris spesifik (`replace_file_content` atau `multi_replace_file_content`).
-4. **Zero Regressions**:
-   - Sebelum mengubah tanda tangan fungsi (*signature*), gunakan `find_usages` untuk memverifikasi seluruh pemanggilnya.
+1. **Pragmatic Senior Engineer Persona (YAGNI)**: Pilihan paling sederhana, bersih, dan aman yang menyelesaikan masalah secara tuntas adalah pilihan terbaik.
+2. **Reuse Sebelum Create**: Gunakan kembali komponen dan helper keamanan yang sudah ada (`CameraXCaptureDialog`, `LocationGuard`, `SecurityVault`, `SecurityNetworkClient`, `AntiTamperCrypto`, `HseBrandLogo`, `HseBrandBadge`, `SleekSearchFilterBar`).
+3. **Surgical Diffs & IDE Tools Only**: Jangan gunakan `sed`/`cat`/`grep` di shell; selalu gunakan tool edit/baca bawaan IDE.
+4. **Dilarang Melanggar Aturan Anti-Manipulasi**:
+   - **Jangan** tambahkan galeri picker (`PickVisualMedia`), kamera eksternal (`TakePicture`), atau izin `READ_MEDIA_IMAGES`.
+   - **Jangan** tambahkan picker tanggal manual untuk `capturedAt` / `gpsTime` (gunakan mode `LATE_ENTRY` eksplisit bila pelaporan tertunda).
+   - **Jangan** tambahkan tombol atau query `DELETE` pada `finding_items`, `eobs_observations`, `audit_ledger_events`, atau file `filesDir/evidence_vault/`.
+   - **Jangan** izinkan URL `http://` (semua endpoint harus divalidasi dengan `SecurityNetworkClient.isValidHttpsUrl`).
 
 ---
 
@@ -24,93 +21,70 @@ Saat diminta melakukan tugas pemrograman pada repository ini:
 
 | Jalur File | Deskripsi & Tanggung Jawab |
 | :--- | :--- |
-| `app/src/main/java/com/example/MainActivity.kt` | Entry point aplikasi, `enableEdgeToEdge()`, dan pengikatan `AppThemeMode`. |
-| `app/src/main/java/com/example/ui/LsrInspectionApp.kt` | Shell navigasi 4 tab (`Beranda`, `Aktivitas`, `Temuan`, `Pengaturan`) dan `SurveyView` inspeksi. |
-| `app/src/main/java/com/example/ui/LsrViewModel.kt` | ViewModel terpusat, filter multi-dimensi, pesan/reminder lintas pengguna, tema & preferensi notifikasi. |
-| `app/src/main/java/com/example/ui/components/ActivityFilterSheet.kt` | `SleekSearchFilterBar`, `ActiveFilterSummaryStrip`, dan `ActivityFilterBottomSheet` (Tanggal, User, LSR, Perusahaan, Lokasi). |
-| `app/src/main/java/com/example/ui/screens/` | Layar fitur (`LoginGateScreen`, `DashboardScreen`, `FeedScreen`, `FindingsScreen`, `FindingDetailScreen`, `SettingsScreen`, `ProfileScreen`). |
-| `app/src/main/java/com/example/data/AppDatabase.kt` | Database Room **v6** dengan `MIGRATION_3_4`, `MIGRATION_4_5`, dan `MIGRATION_5_6` non-destruktif. |
-| `app/src/main/java/com/example/data/AppLanguage.kt` | Kamus lokalisasi dwibahasa terpusat (`AppStrings` untuk `ID` & `EN`, termasuk state `paging_*`). |
-| `app/src/main/java/com/example/data/LsrChecklist.kt` | Definisi 42 butir aturan Life-Saving Rules (7 modul IOGP/OSHA) dalam dwibahasa (ID & EN). |
-| `app/src/main/java/com/example/data/LsrModel.kt` | Model data Room SQLite (`FindingItem`, `AppNotification`, `InspectionRecord`), indeks komposit, & keyset cursor. |
-| `app/src/main/java/com/example/data/LsrDao.kt` | Kueri Room keyset cursor (`(timestamp, id)`), CRUD draf, temuan, log aksi, & TTL eviction. |
+| `app/src/main/java/com/example/MainActivity.kt` | Entry point aplikasi, `enableEdgeToEdge()`, `HsseSplashScreen`, & pengikatan `AppThemeMode`. |
+| `app/src/main/java/com/example/security/AntiTamperCrypto.kt` | SHA-256 file & kanonik (`e.Obs` / `LSR`), `GENESIS_HASH`, HMAC-SHA256, & `verifyLedgerChain()`. |
+| `app/src/main/java/com/example/security/LocationGuard.kt` | Verifikasi GPS akurasi tinggi (`FusedLocationProviderClient`) & pemblokiran Mock Location (`isMock`). |
+| `app/src/main/java/com/example/security/SecurityVault.kt` | Android Keystore AES-256-GCM (`ENC_GCM_V1:`), StrongBox + TEE fallback, enkripsi pref & payload outbox. |
+| `app/src/main/java/com/example/security/SecurityNetworkClient.kt` | OkHttpClient TLS 1.3 HTTPS-only, `isValidHttpsUrl()`, & penandatanganan HMAC (`X-Signature`). |
+| `app/src/main/java/com/example/ui/LsrInspectionApp.kt` | Shell navigasi bersih (`ModalNavigationDrawer`, **3-Item Floating `+` Bottom Bar**, Unified Activity, `SurveyView`, `EObsNewObservationForm`, `SubmitConfirmationDialog` + GPS & `LATE ENTRY`). |
+| `app/src/main/java/com/example/ui/LsrViewModel.kt` | ViewModel terpusat (`StateFlow`), `AppNavTab` (termasuk `INTEGRITY`), `runIntegrityAudit()`, filter, `e.Obs` & LSR state. |
+| `app/src/main/java/com/example/ui/components/CameraXCaptureDialog.kt` | Dialog kamera CameraX `1.5.0` terintegrasi `LocationGuard` & `EvidencePhotoHelper`. |
+| `app/src/main/java/com/example/ui/components/HsseSidebarDrawer.kt` | Sidebar lengkap (termasuk `Verify Integrity`) & `NotificationsQuickSheet`. |
+| `app/src/main/java/com/example/ui/components/ActivityFilterSheet.kt` | `SleekSearchFilterBar` (`BasicTextField`), `ActiveFilterSummaryStrip`, dan `ActivityFilterBottomSheet`. |
+| `app/src/main/java/com/example/ui/screens/` | Layar fitur (`HsseSplashScreen`, `LoginGateScreen`, `DashboardScreen`, `UnifiedActivityScreen`, `EObsScreen`, `FeedScreen`, `FindingsScreen`, `FindingDetailScreen`, `IntegrityVerifierScreen`, `SettingsScreen`, `ProfileScreen`). |
+| `app/src/main/java/com/example/data/AppDatabase.kt` | Database Room **v8** dengan `MIGRATION_3_4` s/d `MIGRATION_7_8` non-destruktif (`dropAllTables = false`). |
+| `app/src/main/java/com/example/data/EvidencePhotoHelper.kt` | Rotasi EXIF, resize `1280px`, `Canvas` watermark permanen, EXIF GPS/DateTime, simpan ke `filesDir/evidence_vault/`, & hitung `photoSha256`. |
+| `app/src/main/java/com/example/data/AppLanguage.kt` | Kamus lokalisasi dwibahasa (`ID` & `EN`) termasuk 17 key `verify_integrity_*`, `late_entry_*`, `camera_vault_*`. |
+| `app/src/main/java/com/example/data/LsrChecklist.kt` | Definisi 42 butir aturan Life-Saving Rules (7 modul IOGP/OSHA) dwibahasa. |
+| `app/src/main/java/com/example/data/EObsModels.kt` & `EObsRepository.kt` | Model, Room entity, Dual-Gateway HTTPS (`Cloudflare SaaS` / `Own GAS`), AI HSE Assist, & Append-Only Ledger `e.Obs`. |
+| `app/src/main/java/com/example/data/LsrModel.kt` & `LsrDao.kt` | Room entities (`AuditLedgerEvent`, `FindingItem`, `InspectionRecord`, dll.) & query keyset cursor tanpa `DELETE` historis. |
+| `app/src/main/java/com/example/data/LsrRepository.kt` | Pipeline Room + GAS v4.0 + RTDB, L1 bounded cache (`250` + `LruCache(200)`), `appendLsrLifecycleLedger()`, & 25s mutation lock. |
 | `app/src/main/java/com/example/data/FirestoreManager.kt` | Firestore (cache 100 MB), cursor `startAfter` + delta `updatedAt`, notifikasi lintas user, & `action_logs`. |
-| `app/src/main/java/com/example/data/LsrMessagingService.kt` | Penerima pesan FCM & `NotificationHelper.kt` (saluran alert & pengingat). |
-| `app/src/main/java/com/example/data/EvidencePhotoHelper.kt` | Kompresi foto bukti lapangan, upload Firebase Storage, `ReportExporter.kt` (PDF A4 & CSV anti-injection), & `SyncWorker.kt` (`SyncWorker`, `DraftReminderWorker`, `CacheEvictionWorker`). |
-| `app/src/main/java/com/example/data/FirebaseAuthManager.kt` | Pengelola autentikasi Firebase (`com.lowerzakum.lsr`) dan resolusi profil personil. |
-| `app/src/main/java/com/example/data/LsrRepository.kt` | Pipeline Room + GAS v3.2 + RTDB, L1 bounded cache (`250` + `LruCache(200)`), Stale-While-Revalidate delta sync, & 25s mutation lock. |
-| `app/src/main/java/com/example/ui/theme/` | Sistem desain Material 3 (`Color.kt` dengan palet gelap obsidian kontras tinggi, `Theme.kt`, `Type.kt`). |
-| `Code.gs` & `GoogleAppsScriptSnippet.kt` | Konektor Google Apps Script **v3.2** (2-way sync, `LockService`, tab `user`, `APP_API_TOKEN`). |
-| `firebase.json` / `firestore.indexes.json` / `firestore.rules` | Konfigurasi Firebase CLI, indeks komposit `notifications` & `findings`, serta Security Rules (RBAC + SoD). |
-| `app/src/test/java/com/example/ScaleFeaturesUnitTest.kt` | **21 unit tests** (SLA, CSV escape, RBAC/SoD, filter, L1 cap, TTL eviction safety, GAS v3.2, & paritas ID/EN). |
+| `app/src/main/java/com/example/data/SyncWorker.kt` | `SyncWorker` (termasuk sync `audit_ledger` & `append_ledger`), `DraftReminderWorker`, & `CacheEvictionWorker` (append-only safe). |
+| `app/src/main/res/xml/network_security_config.xml` | Konfigurasi `cleartextTrafficPermitted="false"` memblokir seluruh HTTP non-HTTPS. |
+| `app/src/main/java/com/example/data/GoogleAppsScriptSnippet.kt` | Script Google Apps Script **v4.0** (`Audit_Ledger`, `append_ledger`, `APPEND_ONLY_VIOLATION`, `LockService`, tab `user`). |
+| `app/src/test/java/com/example/ScaleFeaturesUnitTest.kt` | **28+4 = 32 unit tests** (SLA, CSV, RBAC/SoD, Filter, L1, GAS v4.0, `e.Obs`, Hash Chain, Tamper checks, AES-256-GCM, & HMAC HTTPS). |
 
 ---
 
-## 3. Resep Implementasi Fitur Baru (*How-To Recipes*)
+## 3. Resep Implementasi & Panduan Debugging Cepat
 
 ### Resep A: Menambahkan Butir Aturan Checklist K3 Baru
-1. Buka [`app/src/main/java/com/example/data/LsrChecklist.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/LsrChecklist.kt).
-2. Tambahkan objek `LsrItem` ke dalam `defaultLsrItems`:
-   ```kotlin
-   LsrItem(
-       id = "lsr_custom_01",
-       category = "Kategori Baru (ID)",
-       category_en = "New Category (EN)",
-       item_text = "Pernyataan aturan keselamatan dalam Bahasa Indonesia",
-       item_text_en = "Safety rule statement in English",
-       standard_ref = "IOGP Report 459, OSHA 1910",
-       is_critical = true // true jika pelanggaran memicu alarm risiko kritis
-   )
-   ```
-3. UI survei dan kalkulasi skor akan otomatis menyertakan butir aturan baru tanpa perlu modifikasi ViewModel.
+1. Buka [`LsrChecklist.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/LsrChecklist.kt) dan tambahkan `LsrItem` baru ke `defaultLsrItems`.
+2. UI survei, skor kepatuhan, dan ledger LSR akan otomatis menggunakan `lsrRuleId` baru tersebut.
 
-### Resep B: Menambahkan State Baru ke `LsrViewModel`
-1. Di [`LsrViewModel.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt), deklarasikan `MutableStateFlow` privat dan `StateFlow` publik:
-   ```kotlin
-   private val _myNewFeatureState = MutableStateFlow<String>("")
-   val myNewFeatureState: StateFlow<String> = _myNewFeatureState.asStateFlow()
-   ```
-2. Buat fungsi pembaruan state:
-   ```kotlin
-   fun updateMyFeature(newValue: String) {
-       _myNewFeatureState.value = newValue
-   }
-   ```
-3. Konsumsi di Composable menggunakan `collectAsState()`:
-   ```kotlin
-   val featureState by viewModel.myNewFeatureState.collectAsState()
-   ```
+### Resep B: Menambahkan Event Baru ke Append-Only Audit Ledger
+1. Ambil event terakhir melalui `dao.getLatestAuditLedgerEvent()` (ambil `recordHash`, atau `AntiTamperCrypto.GENESIS_HASH` bila masih kosong).
+2. Hitung `recordHash` memakai `AntiTamperCrypto.computeRecordHashForEvent(event)` (**jangan** mengubah urutan delimiter `" | "` atau format `Locale.US` koordinat).
+3. Enkripsi payload JSON sensitif lewat `SecurityVault.encrypt(json)` dan hitung `hmacSignature` lewat `SecurityNetworkClient.computeRequestSignature(...)`.
+4. Simpan via `dao.appendAuditLedgerEvent(event)` (`OnConflictStrategy.ABORT`) lalu jadwalkan `SyncScheduler.triggerImmediateSync(context)`.
 
-### Resep C: Menambahkan Layar Baru ke Bottom Navigation
-1. Tambahkan entri baru pada enum `AppNavTab` di [`LsrViewModel.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt).
-2. Tambahkan string terjemahan untuk label tab di [`AppLanguage.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppLanguage.kt) pada `idStrings` dan `enStrings` secara simetris.
-3. Tambahkan `NavigationBarItem` pada blok `bottomBar` di [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt).
-4. Buat file composable baru di `app/src/main/java/com/example/ui/screens/MyNewScreen.kt`.
-5. Tambahkan cabang `when (tab)` di [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) untuk menampilkan layar baru tersebut.
+### Resep C: Menambahkan Layar atau Sub-Halaman Baru
+1. Tambah entri pada `AppNavTab` atau `SettingsSection` di [`LsrViewModel.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt).
+2. Tambah label terjemahan simetris di `idStrings` dan `enStrings` pada [`AppLanguage.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppLanguage.kt).
+3. Hubungkan navigasi melalui [`HsseSidebarDrawer.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/components/HsseSidebarDrawer.kt) / [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) (pertahankan Bottom Bar tetap bersih 3 item).
 
-### Resep D: Menambahkan Sub-Halaman Baru di Pusat Pengaturan (Settings Hub)
-1. Tambahkan entri baru pada enum `SettingsSection` di [`LsrViewModel.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrViewModel.kt).
-2. Tambahkan judul & deskripsi menu di [`AppLanguage.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppLanguage.kt) (`idStrings` & `enStrings`).
-3. Tambahkan item `SettingsMenuItem(...)` di `SettingsHubContent` dan cabang baru pada `when (section)` di [`SettingsScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/SettingsScreen.kt) menggunakan `SettingsSubPageScaffold` agar tombol *Back* bekerja otomatis.
+### Resep D: Checklist Debugging Bug di Lapangan
+| Gejala Bug | Sumber Kemungkinan & Cara Cek |
+| :--- | :--- |
+| **Kamera Vault memblokir shutter / Submit gagal** | Cek `LocationGuard.acquireVerifiedLocation`: pastikan GPS menyala, izin lokasi diberikan, dan tidak ada aplikasi Mock GPS aktif (pada emulator, set lokasi via Extended Controls jika `lastLocation` null). |
+| **`Verify Integrity` menampilkan `TAMPERED`** | Periksa `RowVerificationResult.failureReasons` di `IntegrityVerifierScreen`: `HASH_MISMATCH` (isi metadata diubah pasca-simpan), `CHAIN_BROKEN` (`prevHash` terputus), `PHOTO_HASH_MISMATCH` (file di `evidence_vault/` berubah), atau `CLOCK_ANOMALY_*` (selisih clock perangkat vs GPS > 5 menit / vs server > 2 menit). |
+| **`SecurityException: Cleartext HTTP blocked`** | Pastikan URL GAS / Cloudflare / RTDB yang disimpan diawali `https://` (`SecurityNetworkClient.isValidHttpsUrl`). |
+| **Error SQLite / Crash saat Upgrade App** | Pastikan perubahan entitas Room menaikkan `version` di `AppDatabase.kt` dan menambahkan `Migration(old, new)` non-destruktif; cek logcat untuk `SQLiteException`. |
+| **Sync `Audit_Ledger` GAS gagal** | Pastikan Apps Script sudah di-deploy ulang dengan kode **v4.0** dari `GoogleAppsScriptSnippet.CODE_GS` dan `setupSheets()` sudah dijalankan. |
 
 ---
 
 ## 4. Perintah Validasi & Build
-Gunakan Gradle task bawaan untuk memastikan stabilitas kode:
-
-- **Kompilasi & Install Debug**:
+- **Jalankan Unit Tests & Install Debug**:
   ```bash
-  ./gradlew :app:installDebug
-  ```
-- **Jalankan Unit Tests**:
-  ```bash
-  ./gradlew :app:testDebugUnitTest
+  ./gradlew :app:testDebugUnitTest :app:installDebug
   ```
 - **Jalankan Roborazzi Screenshot Tests**:
   ```bash
   ./gradlew recordRoborazziDebug
   ```
-- **Inspeksi Antarmuka di Emulator**:
+- **Luncurkan App di Emulator / Device**:
   ```bash
   adb shell am start -n com.lowerzakum.lsr/com.example.MainActivity
   ```

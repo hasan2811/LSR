@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.Lifecycle
@@ -50,11 +53,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.data.*
+import com.example.security.LocationCheckResult
+import com.example.security.LocationGuard
+import com.example.ui.components.HsseSidebarDrawerContent
 import com.example.ui.components.HseBrandBadge
+import com.example.ui.components.HseBrandLogo
+import com.example.ui.components.NotificationsQuickSheet
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
@@ -109,6 +119,8 @@ fun LsrInspectionApp(
     val firebaseUrl by viewModel.firebaseUrl.collectAsState()
     val isFirebaseEnabled by viewModel.isFirebaseEnabled.collectAsState()
     val currentTab by viewModel.currentTab.collectAsState()
+    val activeFeedModule by viewModel.activeFeedModule.collectAsState()
+    val isCreatingEObs by viewModel.isCreatingEObs.collectAsState()
     val settingsSection by viewModel.settingsSection.collectAsState()
     val notifPicAlerts by viewModel.notifPicAlerts.collectAsState()
     val notifCriticalAlerts by viewModel.notifCriticalAlerts.collectAsState()
@@ -128,13 +140,32 @@ fun LsrInspectionApp(
     val appThemeMode by viewModel.appThemeMode.collectAsState()
     val feedFilterCriteria by viewModel.feedFilterCriteria.collectAsState()
     val findingsFilterCriteria by viewModel.findingsFilterCriteria.collectAsState()
-    val pagedFindingsState by viewModel.pagedFindingsState.collectAsState()
     val pagedFeedState by viewModel.pagedFeedState.collectAsState()
+    val auditLedgerEvents by viewModel.auditLedgerEvents.collectAsState()
+    val integrityAuditReport by viewModel.integrityAuditReport.collectAsState()
 
-    // Firebase Auth states
+    // e.Obs Native Module States
+    val eobsGatewayConfig by viewModel.eobsGatewayConfig.collectAsState()
+    val eobsToken by viewModel.eobsToken.collectAsState()
+    val eobsUser by viewModel.eobsUser.collectAsState()
+    val eobsUserList by viewModel.eobsUserList.collectAsState()
+    val eobsMasterSettings by viewModel.eobsMasterSettings.collectAsState()
+    val eobsObservations by viewModel.eobsObservations.collectAsState()
+    val eobsTrackerStats by viewModel.eobsTrackerStats.collectAsState()
+    val eobsPendingCount by viewModel.eobsPendingCount.collectAsState()
+    val eobsHasMore by viewModel.eobsHasMore.collectAsState()
+    val eobsIsLoading by viewModel.eobsIsLoading.collectAsState()
+    val eobsIsSubmitting by viewModel.eobsIsSubmitting.collectAsState()
+    val eobsIsAiLoading by viewModel.eobsIsAiLoading.collectAsState()
+    val eobsAuthError by viewModel.eobsAuthError.collectAsState()
+
+    // Firebase Auth & Get Started Onboarding states
     val currentUser by viewModel.currentUser.collectAsState()
     val isAuthLoading by viewModel.isAuthLoading.collectAsState()
     val authErrorMessage by viewModel.authErrorMessage.collectAsState()
+    val projectSetupConfig by viewModel.projectSetupConfig.collectAsState()
+    val hasCompletedOnboarding by viewModel.hasCompletedOnboarding.collectAsState()
+    val showGetStarted by viewModel.showGetStarted.collectAsState()
 
     var showAuthDialog by remember { mutableStateOf(false) }
     var showProjectSelectDialog by remember { mutableStateOf(false) }
@@ -142,16 +173,24 @@ fun LsrInspectionApp(
     var showGasGuideDialog by remember { mutableStateOf(false) }
     var showSubmitConfirmationDialog by remember { mutableStateOf(false) }
     var showRecordDetailDialog by remember { mutableStateOf<InspectionRecord?>(null) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+    var showProfileMenu by remember { mutableStateOf(false) }
     var requestedNotifPermission by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* Permission result handled gracefully by NotificationHelper */ }
 
-    // Count open findings for the tab badge
+    // Count open issues across LSR + e.Obs for the generalized Feed badge
     val openFindingsCount = remember(findings) {
-        findings.count { it.status.equals("OPEN", ignoreCase = true) }
+        findings.count { !it.status.equals("CLOSED", ignoreCase = true) }
     }
+    val openEObsCount = remember(eobsObservations) {
+        eobsObservations.count { !it.status.equals("Closed", ignoreCase = true) }
+    }
+    val totalOpenIssuesCount = openFindingsCount + openEObsCount
 
     // Collect UI messages
     LaunchedEffect(Unit) {
@@ -174,194 +213,406 @@ fun LsrInspectionApp(
         }
     }
 
-    // MANDATORY AUTHENTICATION GATE AT APP LAUNCH
+    // FIRST-TIME GET STARTED ONBOARDING + MANDATORY AUTHENTICATION GATE
     if (currentUser == null) {
-        LoginGateScreen(
-            language = appLanguage,
-            isLoading = isAuthLoading,
-            errorMessage = authErrorMessage,
-            firestoreUsers = firestoreUsers,
-            firestoreProjects = firestoreProjects,
-            onLogin = { email, pass ->
-                viewModel.login(email, pass)
-            },
-            onRegister = { email, pass, name, comp, role, cert ->
-                viewModel.register(email, pass, name, comp, role, cert)
-            },
-            onResetPassword = { email ->
-                viewModel.sendPasswordReset(email)
-            },
-            onClearError = {
-                viewModel.clearAuthError()
-            },
-            onToggleLanguage = {
-                viewModel.toggleLanguage()
-            },
-            scriptUrl = scriptUrl,
-            isGasEnabled = isGasEnabled,
-            isDatabaseAdminUnlocked = isDatabaseAdminUnlocked,
-            onUnlockDatabaseAdmin = { pass -> viewModel.unlockDatabaseAdmin(pass) },
-            onSaveAndTestDatabaseSetup = { adminPass, newUrl, gasEn, pubGlobal, onRes ->
-                viewModel.saveAndTestDatabaseSetupFromLogin(adminPass, newUrl, gasEn, pubGlobal, onRes)
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!hasCompletedOnboarding || showGetStarted) {
+                GetStartedScreen(
+                    language = appLanguage,
+                    existingConfig = projectSetupConfig,
+                    hasCompletedOnboardingBefore = hasCompletedOnboarding,
+                    onToggleLanguage = { viewModel.toggleLanguage() },
+                    onCompleteCreateProject = { cfg ->
+                        viewModel.completeCreateProjectOnboarding(cfg)
+                    },
+                    onCompleteJoinProject = { code, tier, url, clientId ->
+                        viewModel.completeJoinProjectOnboarding(code, tier, url, clientId)
+                    },
+                    onSkipToLogin = { viewModel.skipGetStartedToLogin() }
+                )
+            } else {
+                LoginGateScreen(
+                    language = appLanguage,
+                    isLoading = isAuthLoading,
+                    errorMessage = authErrorMessage,
+                    firestoreUsers = firestoreUsers,
+                    firestoreProjects = firestoreProjects,
+                    projectSetupConfig = projectSetupConfig,
+                    onChangeProject = { viewModel.reopenGetStarted() },
+                    onLogin = { email, pass ->
+                        viewModel.login(email, pass)
+                    },
+                    onRegister = { email, pass, name, comp, role, cert ->
+                        viewModel.register(email, pass, name, comp, role, cert)
+                    },
+                    onResetPassword = { email ->
+                        viewModel.sendPasswordReset(email)
+                    },
+                    onClearError = {
+                        viewModel.clearAuthError()
+                    },
+                    onToggleLanguage = {
+                        viewModel.toggleLanguage()
+                    },
+                    scriptUrl = scriptUrl,
+                    isGasEnabled = isGasEnabled,
+                    isDatabaseAdminUnlocked = isDatabaseAdminUnlocked,
+                    onUnlockDatabaseAdmin = { pass -> viewModel.unlockDatabaseAdmin(pass) },
+                    onSaveAndTestDatabaseSetup = { adminPass, newUrl, gasEn, pubGlobal, onRes ->
+                        viewModel.saveAndTestDatabaseSetupFromLogin(adminPass, newUrl, gasEn, pubGlobal, onRes)
+                    }
+                )
             }
-        )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(12.dp)
+            )
+        }
         return
     }
 
+    val isFullScreenForm = isInspecting || isCreatingEObs
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !isFullScreenForm,
+        drawerContent = { HsseSidebarDrawerContent(
+                language = appLanguage,
+                currentUser = currentUser,
+                inspectorName = inspectorName,
+                companyName = companyName,
+                inspectorRole = inspectorRole,
+                activeProject = activeProject,
+                currentTab = currentTab,
+                openFindingsCount = openFindingsCount,
+                openEObsCount = openEObsCount,
+                checklistCount = checklistItems.size,
+                themeMode = appThemeMode,
+                onCloseDrawer = { drawerScope.launch { drawerState.close() } },
+                onSelectActivity = {
+                    viewModel.selectTab(AppNavTab.FEED)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onSelectDashboard = {
+                    viewModel.selectTab(AppNavTab.DASHBOARD)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onSelectLsrRecap = {
+                    viewModel.selectTab(AppNavTab.LSR_RECAP)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onOpenEObsTracker = {
+                    viewModel.openEObsTracker()
+                    drawerScope.launch { drawerState.close() }
+                },
+                onSelectVerifyIntegrity = {
+                    viewModel.selectTab(AppNavTab.INTEGRITY)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onStartLsrForm = {
+                    drawerScope.launch { drawerState.close() }
+                    viewModel.startInspection()
+                },
+                onStartEObsForm = {
+                    drawerScope.launch { drawerState.close() }
+                    viewModel.openEObsForm()
+                },
+                onOpenProjectDialog = {
+                    drawerScope.launch { drawerState.close() }
+                    showProjectSelectDialog = true
+                },
+                onOpenSettingsSection = { sec ->
+                    viewModel.openSettingsSection(sec)
+                    drawerScope.launch { drawerState.close() }
+                },
+                onThemeModeChange = { viewModel.setAppThemeMode(it) },
+                onToggleLanguage = { viewModel.toggleLanguage() },
+                onOpenGasGuide = {
+                    drawerScope.launch { drawerState.close() }
+                    showGasGuideDialog = true
+                },
+                onSignOut = {
+                    drawerScope.launch { drawerState.close() }
+                    viewModel.signOut()
+                }
+            )
+        }
+    ) {
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        bottomBar = {
-            if (!isInspecting) {
+        topBar = {
+            if (!isFullScreenForm) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 10.dp,
-                    shadowElevation = 16.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    tonalElevation = 2.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 ) {
-                    NavigationBar(
-                        containerColor = Color.Transparent,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Tab 1: Dashboard
-                        val isDashSelected = currentTab == AppNavTab.DASHBOARD
-                        NavigationBarItem(
-                            selected = isDashSelected,
-                            onClick = { viewModel.selectTab(AppNavTab.DASHBOARD) },
-                            icon = {
+                        // Left: Sidebar Trigger + "HSSE Tech"
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(onClick = { drawerScope.launch { drawerState.open() } }) {
                                 Icon(
-                                    if (isDashSelected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard,
-                                    contentDescription = AppStrings.get("tab_dashboard", appLanguage),
-                                    modifier = Modifier.size(24.dp)
+                                    imageVector = Icons.Default.Menu,
+                                    contentDescription = "Menu",
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
-                            },
-                            label = {
-                                Text(
-                                    text = AppStrings.get("tab_dashboard", appLanguage),
-                                    fontWeight = if (isDashSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = SafetyBlue,
-                                selectedTextColor = SafetyBlue,
-                                indicatorColor = SafetyBlue.copy(alpha = 0.14f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            HseBrandLogo(size = 26.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = AppStrings.get("header_brand", appLanguage),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        )
+                        }
 
-                        // Tab 2: Feed & Notifications (with unread badge)
-                        val isFeedSelected = currentTab == AppNavTab.FEED
-                        NavigationBarItem(
-                            selected = isFeedSelected,
-                            onClick = { viewModel.selectTab(AppNavTab.FEED) },
-                            icon = {
+                        // Right: Notification Bell + Profile with Photo
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(onClick = { showNotificationsSheet = true }) {
                                 BadgedBox(
                                     badge = {
                                         if (unreadNotificationsCount > 0) {
                                             Badge(
-                                                containerColor = SafetyBlue,
-                                                contentColor = Color.White
-                                            ) {
-                                                Text("$unreadNotificationsCount", fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Icon(
-                                        if (isFeedSelected) Icons.Filled.DynamicFeed else Icons.Outlined.DynamicFeed,
-                                        contentDescription = AppStrings.get("tab_feed", appLanguage),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = AppStrings.get("tab_feed", appLanguage),
-                                    fontWeight = if (isFeedSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = SafetyBlue,
-                                selectedTextColor = SafetyBlue,
-                                indicatorColor = SafetyBlue.copy(alpha = 0.14f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        )
-
-                        // Tab 3: Findings (with badge)
-                        val isFindingsSelected = currentTab == AppNavTab.FINDINGS
-                        NavigationBarItem(
-                            selected = isFindingsSelected,
-                            onClick = { viewModel.selectTab(AppNavTab.FINDINGS) },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (openFindingsCount > 0) {
-                                            Badge(
                                                 containerColor = DangerRed,
                                                 contentColor = Color.White
                                             ) {
-                                                Text("$openFindingsCount", fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    text = if (unreadNotificationsCount > 99) "99+" else "$unreadNotificationsCount",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 9.sp
+                                                )
                                             }
                                         }
                                     }
                                 ) {
                                     Icon(
-                                        if (isFindingsSelected) Icons.Filled.Warning else Icons.Outlined.Warning,
-                                        contentDescription = AppStrings.get("tab_findings", appLanguage),
-                                        modifier = Modifier.size(24.dp)
+                                        imageVector = Icons.Outlined.Notifications,
+                                        contentDescription = "Notifications",
+                                        tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                            },
-                            label = {
-                                Text(
-                                    text = AppStrings.get("tab_findings", appLanguage),
-                                    fontWeight = if (isFindingsSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = DangerRed,
-                                selectedTextColor = DangerRed,
-                                indicatorColor = DangerRed.copy(alpha = 0.14f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        )
+                            }
 
-                        // Tab 4: Centralized Settings Hub
-                        val isSettingsSelected = currentTab == AppNavTab.SETTINGS
-                        NavigationBarItem(
-                            selected = isSettingsSelected,
-                            onClick = { viewModel.selectTab(AppNavTab.SETTINGS) },
-                            icon = {
-                                Icon(
-                                    if (isSettingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                    contentDescription = AppStrings.get("tab_settings", appLanguage),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = AppStrings.get("tab_settings", appLanguage),
-                                    fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = SafetyBlue,
-                                selectedTextColor = SafetyBlue,
-                                indicatorColor = SafetyBlue.copy(alpha = 0.14f),
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            val profileName = currentUser?.displayName?.ifBlank { currentUser?.email?.substringBefore("@") ?: "User" }
+                                ?: inspectorName.ifBlank { "User" }
+                            val initials = profileName.split(" ").filter { it.isNotBlank() }.take(2)
+                                .joinToString("") { it.take(1).uppercase() }.ifBlank { "HS" }
+
+                            Box {
+                                Surface(
+                                    onClick = { showProfileMenu = true },
+                                    shape = CircleShape,
+                                    color = BrandEmerald,
+                                    border = BorderStroke(1.5.dp, BrandEmerald.copy(alpha = 0.35f)),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (!currentUser?.photoUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = currentUser!!.photoUrl,
+                                                contentDescription = profileName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = initials,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showProfileMenu,
+                                    onDismissRequest = { showProfileMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(AppStrings.get("profile_menu_profile", appLanguage), fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null, tint = BrandEmerald) },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.openSettingsSection(SettingsSection.PROFILE)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(AppStrings.get("profile_menu_settings", appLanguage), fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null, tint = SafetyBlue) },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.openSettingsSection(SettingsSection.HUB)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(AppStrings.get("profile_menu_support", appLanguage), fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { Icon(Icons.Outlined.SupportAgent, contentDescription = null, tint = SafetyTeal) },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.openSettingsSection(SettingsSection.SUPPORT)
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(AppStrings.get("profile_menu_logout", appLanguage), fontWeight = FontWeight.Bold, color = DangerRed) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = DangerRed) },
+                                        onClick = {
+                                            showProfileMenu = false
+                                            viewModel.signOut()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            if (!isFullScreenForm) {
+                val isFeedSelected = currentTab == AppNavTab.FEED
+                val isDashSelected = currentTab == AppNavTab.DASHBOARD
+                val isEObsContext = activeFeedModule == FeedModule.EOBS
+                val feedAccent = if (isEObsContext) BrandEmerald else SafetyBlue
+                val formBg = if (isEObsContext) BrandEmerald else SafetyBlue
+                val formLabel = if (isEObsContext) AppStrings.get("form_eobs_btn", appLanguage) else AppStrings.get("form_lsr_btn", appLanguage)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(26.dp),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 12.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            // Left: Activity (Unified Feed)
+                            Surface(
+                                onClick = { viewModel.selectTab(AppNavTab.FEED) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (totalOpenIssuesCount > 0) {
+                                                Badge(
+                                                    containerColor = DangerRed,
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text("$totalOpenIssuesCount", fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFeedSelected) Icons.Filled.Public else Icons.Outlined.Public,
+                                            contentDescription = AppStrings.get("tab_feed", appLanguage),
+                                            tint = if (isFeedSelected) feedAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = AppStrings.get("tab_feed", appLanguage).uppercase(),
+                                        fontWeight = if (isFeedSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 10.sp,
+                                        color = if (isFeedSelected) feedAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // Center spacer under floating '+' FAB (Clean: no brand label underneath)
+                            Spacer(modifier = Modifier.weight(0.75f))
+
+                            // Right: Dashboard
+                            Surface(
+                                onClick = { viewModel.selectTab(AppNavTab.DASHBOARD) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDashSelected) Icons.Filled.BarChart else Icons.Outlined.BarChart,
+                                        contentDescription = AppStrings.get("tab_dashboard", appLanguage),
+                                        tint = if (isDashSelected) SafetyBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = AppStrings.get("tab_dashboard", appLanguage).uppercase(),
+                                        fontWeight = if (isDashSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        fontSize = 10.sp,
+                                        color = if (isDashSelected) SafetyBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Prominent Floating Center '+' Form Button (Rounded & Clean, no text under)
+                    Surface(
+                        onClick = { viewModel.openContextForm() },
+                        shape = CircleShape,
+                        color = formBg,
+                        border = BorderStroke(4.dp, MaterialTheme.colorScheme.surface),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-18).dp)
+                            .size(58.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = formLabel,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -376,14 +627,19 @@ fun LsrInspectionApp(
                 .padding(innerPadding)
         ) {
             AnimatedContent(
-                targetState = isInspecting,
+                targetState = when {
+                    isInspecting && filteredChecklistItems.isNotEmpty() -> 1
+                    isCreatingEObs -> 2
+                    else -> 0
+                },
                 transitionSpec = {
                     slideInHorizontally { width -> width } + fadeIn() togetherWith
                             slideOutHorizontally { width -> -width } + fadeOut()
                 },
                 label = "ScreenTransition"
-            ) { inspecting ->
-                if (inspecting && filteredChecklistItems.isNotEmpty()) {
+            ) { screenState ->
+                when (screenState) {
+                    1 -> {
                     val safeIndex = currentIndex.coerceIn(0, filteredChecklistItems.lastIndex)
                     val currentQuestion = filteredChecklistItems[safeIndex]
                     val currentAnswerData = activeAnswers[currentQuestion.id] ?: AnswerData(currentQuestion.id, AnswerType.UNANSWERED, "")
@@ -424,214 +680,357 @@ fun LsrInspectionApp(
                         } else null,
                         onPreviewClicked = { viewModel.nextQuestion() }
                     )
-                } else {
-                    // Switch between 4 bottom tabs with directional sliding
-                    AnimatedContent(
-                        targetState = currentTab,
-                        transitionSpec = {
-                            if (targetState.ordinal > initialState.ordinal) {
-                                slideInHorizontally { width -> width } + fadeIn() togetherWith
-                                        slideOutHorizontally { width -> -width } + fadeOut()
-                            } else {
-                                slideInHorizontally { width -> -width } + fadeIn() togetherWith
-                                        slideOutHorizontally { width -> width } + fadeOut()
-                            }
-                        },
-                        label = "TabDirectionalTransition"
-                    ) { tab ->
-                        when (tab) {
-                            AppNavTab.DASHBOARD -> {
-                                DashboardScreen(
-                                    language = appLanguage,
-                                    checklistItems = checklistItems,
-                                    inspectorName = inspectorName,
-                                    area = area,
-                                    activeAnswers = activeAnswers,
-                                    historyRecords = historyRecords,
-                                    dashboardMetrics = dashboardMetrics,
-                                    pendingSyncCount = pendingSyncCount,
-                                    dashboardPerspective = dashboardPerspective,
-                                    onPerspectiveChanged = { viewModel.setDashboardPerspective(it) },
-                                    findings = findings,
-                                    currentUser = currentUser,
-                                    activeProject = activeProject,
-                                    onOpenProjectDialog = { showProjectSelectDialog = true },
-                                    selectedCategories = selectedCategories,
-                                    availableCategories = availableCategories,
-                                    onToggleCategory = { viewModel.toggleCategory(it) },
-                                    onSelectAllCategories = { viewModel.selectAllCategories() },
-                                    onOpenAuthDialog = { showAuthDialog = true },
-                                    onOpenProfileSettings = { viewModel.openSettingsSection(SettingsSection.PROFILE) },
-                                    onInspectorDetailsChanged = { name, loc ->
-                                        viewModel.setInspectorDetails(name, loc)
-                                    },
-                                    onStartClicked = { viewModel.startInspection() },
-                                    onResetDraftClicked = { viewModel.resetDraft() },
-                                    onNavigateToTab = { targetTab -> viewModel.selectTab(targetTab) },
-                                    isCloudSyncing = isCloudSyncing,
-                                    lastCloudSyncAt = lastCloudSyncAt,
-                                    onSyncNow = { viewModel.refreshAllData() }
-                                )
-                            }
-                            AppNavTab.FEED -> {
-                                val resolvedRosterNames = remember(combinedTeamRoster, teamRoster) {
-                                    (combinedTeamRoster.ifEmpty { teamRoster }).map { it.name }.distinct()
+                    }
+                    2 -> {
+                        // Full-screen e.Obs New Observation Form
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .statusBarsPadding()
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 3.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconButton(onClick = { viewModel.closeEObsForm() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = AppStrings.get("form_eobs_btn", appLanguage),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = AppStrings.get("eobs_subtitle", appLanguage),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = BrandEmerald
+                                        )
+                                    }
                                 }
-                                FeedScreen(
-                                    language = appLanguage,
-                                    feedSummaries = feedSummaries,
-                                    totalAuditsCount = totalAuditsCount,
-                                    notifications = notificationsWindow,
-                                    totalNotificationsCount = totalNotificationsCount,
-                                    unreadCount = unreadNotificationsCount,
-                                    pendingSyncCount = pendingSyncCount,
-                                    isRefreshing = isRefreshing,
-                                    currentInspectorName = inspectorName,
-                                    filterCriteria = feedFilterCriteria,
-                                    onFilterCriteriaChange = { viewModel.setFeedFilterCriteria(it) },
-                                    availableUsers = resolvedRosterNames,
-                                    availableLsrTypes = availableCategories,
-                                    availableCompanies = activeProject?.customCompanies ?: emptyList(),
-                                    availableLocations = activeProject?.customLocations ?: emptyList(),
-                                    onRecordClicked = { recordId ->
-                                        viewModel.loadRecordDetail(recordId) { loaded ->
-                                            showRecordDetailDialog = loaded
-                                        }
-                                    },
-                                    onLoadMoreFeed = { viewModel.loadMoreFeed() },
-                                    onLoadMoreNotifications = { viewModel.loadMoreNotifications() },
-                                    onRefresh = { viewModel.refreshAllData() },
-                                    onRetrySync = { viewModel.retryPendingSync() },
-                                    onExportCsv = {
-                                        viewModel.exportBatchCsv { uri ->
-                                            shareExportedFile(
-                                                context = context,
-                                                uri = uri,
-                                                mimeType = "text/csv",
-                                                chooserTitle = if (appLanguage == AppLanguage.ID) "Ekspor Batch CSV" else "Export Batch CSV"
-                                            )
-                                        }
-                                    },
-                                    onMarkNotificationRead = { id -> viewModel.markNotificationRead(id) },
-                                    onMarkAllNotificationsRead = { viewModel.markAllNotificationsRead() },
-                                    onDeleteReadNotifications = { viewModel.deleteReadNotifications() },
-                                    isCloudSyncing = isCloudSyncing,
-                                    lastCloudSyncAt = lastCloudSyncAt,
-                                    pagedFeedState = pagedFeedState
-                                )
                             }
-                            AppNavTab.FINDINGS -> {
-                                FindingsScreen(
-                                    language = appLanguage,
-                                    findings = findings,
-                                    teamRoster = combinedTeamRoster.ifEmpty { teamRoster },
-                                    isRefreshing = isRefreshing,
-                                    filterCriteria = findingsFilterCriteria,
-                                    onFilterCriteriaChange = { viewModel.setFindingsFilterCriteria(it) },
-                                    availableCompanies = activeProject?.customCompanies ?: emptyList(),
-                                    availableLocations = activeProject?.customLocations ?: emptyList(),
-                                    onRefresh = { viewModel.refreshAllData() },
-                                    onExportCsv = {
-                                        viewModel.exportBatchCsv { uri ->
-                                            shareExportedFile(
-                                                context = context,
-                                                uri = uri,
-                                                mimeType = "text/csv",
-                                                chooserTitle = if (appLanguage == AppLanguage.ID) "Ekspor Temuan CSV" else "Export Findings CSV"
-                                            )
+                            EObsNewObservationForm(
+                                language = appLanguage,
+                                masterSettings = eobsMasterSettings,
+                                userList = eobsUserList,
+                                isAiLoading = eobsIsAiLoading,
+                                isSubmitting = eobsIsSubmitting,
+                                isDemoMode = false,
+                                onRequestAiAssist = { desc, cont, loc, onRes ->
+                                    viewModel.requestEObsAiAssist(desc, cont, loc, onRes)
+                                },
+                                onSubmit = { cont, loc, desc, fType, hType, sev, act, due, assign, captured, entryFlag, incidentDate, lateReason ->
+                                    viewModel.submitEObsObservation(
+                                        contractor = cont,
+                                        location = loc,
+                                        description = desc,
+                                        findingType = fType,
+                                        hazardType = hType,
+                                        severity = sev,
+                                        correctiveAction = act,
+                                        dueDate = due,
+                                        assignedTo = assign,
+                                        capturedEvidence = captured,
+                                        entryFlag = entryFlag,
+                                        incidentDate = incidentDate,
+                                        lateEntryReason = lateReason
+                                    ) {
+                                        viewModel.closeEObsForm()
+                                        viewModel.selectFeedModule(FeedModule.EOBS)
+                                        viewModel.selectTab(AppNavTab.FEED)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    else -> {
+                        // Switch between Feed (Generalized LSR + e.Obs), Dashboard, and Sidebar Settings
+                        AnimatedContent(
+                            targetState = currentTab,
+                            transitionSpec = {
+                                if (targetState.ordinal > initialState.ordinal) {
+                                    slideInHorizontally { width -> width } + fadeIn() togetherWith
+                                            slideOutHorizontally { width -> -width } + fadeOut()
+                                } else {
+                                    slideInHorizontally { width -> -width } + fadeIn() togetherWith
+                                            slideOutHorizontally { width -> width } + fadeOut()
+                                }
+                            },
+                            label = "TabDirectionalTransition"
+                        ) { tab ->
+                            when (tab) {
+                                AppNavTab.DASHBOARD -> {
+                                    DashboardScreen(
+                                        language = appLanguage,
+                                        checklistItems = checklistItems,
+                                        inspectorName = inspectorName,
+                                        area = area,
+                                        activeAnswers = activeAnswers,
+                                        historyRecords = historyRecords,
+                                        dashboardMetrics = dashboardMetrics,
+                                        pendingSyncCount = pendingSyncCount,
+                                        dashboardPerspective = dashboardPerspective,
+                                        onPerspectiveChanged = { viewModel.setDashboardPerspective(it) },
+                                        findings = findings,
+                                        eobsObservations = eobsObservations,
+                                        currentUser = currentUser,
+                                        activeProject = activeProject,
+                                        onOpenProjectDialog = { showProjectSelectDialog = true },
+                                        selectedCategories = selectedCategories,
+                                        availableCategories = availableCategories,
+                                        onToggleCategory = { viewModel.toggleCategory(it) },
+                                        onSelectAllCategories = { viewModel.selectAllCategories() },
+                                        onOpenAuthDialog = { showAuthDialog = true },
+                                        onOpenProfileSettings = { viewModel.openSettingsSection(SettingsSection.PROFILE) },
+                                        onInspectorDetailsChanged = { name, loc ->
+                                            viewModel.setInspectorDetails(name, loc)
+                                        },
+                                        onStartClicked = { viewModel.startInspection() },
+                                        onResetDraftClicked = { viewModel.resetDraft() },
+                                        onNavigateToTab = { targetTab -> viewModel.selectTab(targetTab) },
+                                        availableLocations = activeProject?.customLocations.orEmpty()
+                                            .ifEmpty { eobsMasterSettings.locations },
+                                        isCloudSyncing = isCloudSyncing,
+                                        lastCloudSyncAt = lastCloudSyncAt,
+                                        onSyncNow = { viewModel.refreshAllData() }
+                                    )
+                                }
+                                AppNavTab.FEED, AppNavTab.EOBS, AppNavTab.FINDINGS -> {
+                                    // Unified Activity Feed: All e.Obs observations + LSR issues in 1 clean list (no double header)
+                                    UnifiedActivityScreen(
+                                        language = appLanguage,
+                                        observations = eobsObservations,
+                                        findings = findings,
+                                        teamRoster = combinedTeamRoster.ifEmpty { teamRoster },
+                                        gatewayConfig = eobsGatewayConfig,
+                                        eobsToken = eobsToken,
+                                        pendingEObsCount = eobsPendingCount,
+                                        isRefreshing = isRefreshing || eobsIsLoading,
+                                        isSubmittingEObs = eobsIsSubmitting,
+                                        currentUserName = inspectorName.ifBlank { currentUser?.displayName.orEmpty() },
+                                        currentUserCompany = companyName.ifBlank { currentUser?.company.orEmpty() },
+                                        filterCriteria = findingsFilterCriteria,
+                                        onFilterCriteriaChange = { viewModel.setFindingsFilterCriteria(it) },
+                                        availableCompanies = activeProject?.customCompanies ?: emptyList(),
+                                        availableLocations = activeProject?.customLocations ?: emptyList(),
+                                        onRefresh = {
+                                            viewModel.refreshAllData()
+                                            viewModel.refreshEObsFeed(reset = true)
+                                        },
+                                        onFlushEObsOutbox = { viewModel.flushEObsOutbox() },
+                                        onUpdateEObsAction = { obs, st, notes, rating, captured, onDone ->
+                                            viewModel.updateEObsObservationAction(obs, st, notes, rating, captured, onDone)
+                                        },
+                                        onSendEObsReminder = { obsId -> viewModel.sendEObsReminder(obsId) },
+                                        onGetFindingActionLogs = { findingId -> viewModel.getActionLogsFlow(findingId) },
+                                        onAssignFindingPic = { findingId, name, email, role ->
+                                            viewModel.assignPicToFinding(findingId, name, email, role)
+                                        },
+                                        onSubmitFindingPicAction = { findingId, action, evidence ->
+                                            viewModel.submitPicAction(findingId, action, evidence)
+                                        },
+                                        onVerifyAndCloseFinding = { findingId, rating, comment ->
+                                            viewModel.verifyAndCloseFinding(findingId, rating, comment)
+                                        },
+                                        onReopenFinding = { findingId, reason ->
+                                            viewModel.reopenFinding(findingId, reason)
+                                        },
+                                        onAttachFindingEvidencePhoto = { findingId, captured ->
+                                            viewModel.attachFindingEvidencePhoto(findingId, captured)
+                                        },
+                                        onSendFindingMessage = { findingId, msg ->
+                                            viewModel.sendFindingMessage(findingId, msg)
+                                        },
+                                        onSendFindingReminder = { findingId ->
+                                            viewModel.sendReminderPing(findingId)
+                                        },
+                                        canManageFinding = { finding ->
+                                            viewModel.canManageOrVerifyFinding(finding)
                                         }
-                                    },
-                                    onAttachEvidencePhoto = { findingId, sourceUri ->
-                                        viewModel.attachFindingEvidencePhoto(findingId, sourceUri)
-                                    },
-                                    onSendFindingMessage = { findingId, msg ->
-                                        viewModel.sendFindingMessage(findingId, msg)
-                                    },
-                                    onSendReminderPing = { findingId ->
-                                        viewModel.sendReminderPing(findingId)
-                                    },
-                                    onGetActionLogs = { findingId -> viewModel.getActionLogsFlow(findingId) },
-                                    onAssignPic = { findingId, name, email, role ->
-                                        viewModel.assignPicToFinding(findingId, name, email, role)
-                                    },
-                                    onSubmitPicAction = { findingId, action, evidence ->
-                                        viewModel.submitPicAction(findingId, action, evidence)
-                                    },
-                                    onVerifyAndClose = { findingId, rating, comment ->
-                                        viewModel.verifyAndCloseFinding(findingId, rating, comment)
-                                    },
-                                    onReopenFinding = { findingId, reason ->
-                                        viewModel.reopenFinding(findingId, reason)
-                                    },
-                                    onUpdateStatus = { id, status, action ->
-                                        viewModel.updateFindingStatus(id, status, action)
-                                    },
-                                    onDeleteFinding = { id ->
-                                        viewModel.deleteFinding(id)
-                                    },
-                                    canManageFinding = { finding ->
-                                        viewModel.canManageOrVerifyFinding(finding)
-                                    },
-                                    pagedState = pagedFindingsState,
-                                    onPagedSearchChanged = { q -> viewModel.onFindingsSearchChanged(q) },
-                                    onPagedFilterChanged = { status -> viewModel.onFindingsFilterTabChanged(status) },
-                                    onLoadNextPage = { viewModel.loadNextFindingsPage() },
-                                    onRetryAppend = { viewModel.retryFindingsAppend() }
-                                )
-                            }
-                            AppNavTab.SETTINGS -> {
-                                SettingsScreen(
-                                    currentSection = settingsSection,
-                                    onSelectSection = { section -> viewModel.openSettingsSection(section) },
-                                    language = appLanguage,
-                                    inspectorName = inspectorName,
-                                    companyName = companyName,
-                                    inspectorRole = inspectorRole,
-                                    inspectorCert = inspectorCert,
-                                    currentUser = currentUser,
-                                    activeProject = activeProject,
-                                    checklistItems = checklistItems,
-                                    availableCategories = availableCategories,
-                                    selectedCategories = selectedCategories,
-                                    onToggleCategory = { viewModel.toggleCategory(it) },
-                                    onSelectAllCategories = { viewModel.selectAllCategories() },
-                                    scriptUrl = scriptUrl,
-                                    isGasEnabled = isGasEnabled,
-                                    firebaseUrl = firebaseUrl,
-                                    isFirebaseEnabled = isFirebaseEnabled,
-                                    notifPicAlerts = notifPicAlerts,
-                                    notifCriticalAlerts = notifCriticalAlerts,
-                                    notifDraftReminder = notifDraftReminder,
-                                    hapticFeedbackEnabled = hapticFeedbackEnabled,
-                                    pendingSyncCount = pendingSyncCount,
-                                    onRetryPendingSync = { viewModel.retryPendingSync() },
-                                    isCloudSyncing = isCloudSyncing,
-                                    lastCloudSyncAt = lastCloudSyncAt,
-                                    themeMode = appThemeMode,
-                                    onThemeModeChange = { viewModel.setAppThemeMode(it) },
-                                    onToggleNotifPic = { viewModel.setNotifPicAlerts(it) },
-                                    onToggleNotifCritical = { viewModel.setNotifCriticalAlerts(it) },
-                                    onToggleNotifDraft = { viewModel.setNotifDraftReminder(it) },
-                                    onToggleHaptic = { viewModel.setHapticFeedbackEnabled(it) },
-                                    onLanguageChange = { viewModel.setLanguage(it) },
-                                    onSaveProfile = { comp, role, cert ->
-                                        viewModel.saveProfileDetails(comp, role, cert)
-                                    },
-                                    onSaveCloudSettings = { sUrl, gEn, fUrl, fEn, pubGlobal ->
-                                        viewModel.saveCloudSettings(sUrl, gEn, fUrl, fEn, pubGlobal)
-                                    },
-                                    isDatabaseAdminUnlocked = isDatabaseAdminUnlocked,
-                                    onUnlockDatabaseAdmin = { pass -> viewModel.unlockDatabaseAdmin(pass) },
-                                    onLockDatabaseAdmin = { viewModel.lockDatabaseAdmin() },
-                                    onTestGas = { viewModel.testGasConnection() },
-                                    onTestFirebase = { viewModel.testFirebaseConnection() },
-                                    onRefreshCloud = { viewModel.refreshFirestoreData() },
-                                    onOpenProjectDialog = { showProjectSelectDialog = true },
-                                    onOpenGasGuide = { showGasGuideDialog = true },
-                                    onOpenChecklistManager = { showChecklistManagerDialog = true },
-                                    onOpenAuthDialog = { showAuthDialog = true },
-                                    onSignOut = { viewModel.signOut() }
-                                )
+                                    )
+                                }
+                                AppNavTab.LSR_RECAP -> {
+                                    // LSR Recap (Audit Summaries including positive/compliant answers; '+' creates LSR Audit)
+                                    val resolvedRosterNames = remember(combinedTeamRoster, teamRoster) {
+                                        (combinedTeamRoster.ifEmpty { teamRoster }).map { it.name }.distinct()
+                                    }
+                                    FeedScreen(
+                                        language = appLanguage,
+                                        feedSummaries = feedSummaries,
+                                        totalAuditsCount = totalAuditsCount,
+                                        notifications = notificationsWindow,
+                                        totalNotificationsCount = totalNotificationsCount,
+                                        unreadCount = unreadNotificationsCount,
+                                        pendingSyncCount = pendingSyncCount,
+                                        isRefreshing = isRefreshing,
+                                        currentInspectorName = inspectorName,
+                                        filterCriteria = feedFilterCriteria,
+                                        onFilterCriteriaChange = { viewModel.setFeedFilterCriteria(it) },
+                                        availableUsers = resolvedRosterNames,
+                                        availableLsrTypes = availableCategories,
+                                        availableCompanies = activeProject?.customCompanies ?: emptyList(),
+                                        availableLocations = activeProject?.customLocations ?: emptyList(),
+                                        onRecordClicked = { recordId ->
+                                            viewModel.loadRecordDetail(recordId) { loaded ->
+                                                showRecordDetailDialog = loaded
+                                            }
+                                        },
+                                        onLoadMoreFeed = { viewModel.loadMoreFeed() },
+                                        onLoadMoreNotifications = { viewModel.loadMoreNotifications() },
+                                        onRefresh = { viewModel.refreshAllData() },
+                                        onRetrySync = { viewModel.retryPendingSync() },
+                                        onExportCsv = {
+                                            viewModel.exportBatchCsv { uri ->
+                                                shareExportedFile(
+                                                    context = context,
+                                                    uri = uri,
+                                                    mimeType = "text/csv",
+                                                    chooserTitle = if (appLanguage == AppLanguage.ID) "Ekspor Batch CSV" else "Export Batch CSV"
+                                                )
+                                            }
+                                        },
+                                        onMarkNotificationRead = { id -> viewModel.markNotificationRead(id) },
+                                        onMarkAllNotificationsRead = { viewModel.markAllNotificationsRead() },
+                                        onDeleteReadNotifications = { viewModel.deleteReadNotifications() },
+                                        isCloudSyncing = isCloudSyncing,
+                                        lastCloudSyncAt = lastCloudSyncAt,
+                                        pagedFeedState = pagedFeedState,
+                                        initialSubTab = 1
+                                    )
+                                }
+                                AppNavTab.TRACKER -> {
+                                    // Dedicated e.Obs Tracker (no double header)
+                                    EObsScreen(
+                                        language = appLanguage,
+                                        gatewayConfig = eobsGatewayConfig,
+                                        eobsToken = eobsToken,
+                                        eobsUser = eobsUser,
+                                        userList = eobsUserList,
+                                        masterSettings = eobsMasterSettings,
+                                        observations = eobsObservations,
+                                        trackerStats = eobsTrackerStats,
+                                        pendingCount = eobsPendingCount,
+                                        hasMore = eobsHasMore,
+                                        isLoading = eobsIsLoading,
+                                        isSubmitting = eobsIsSubmitting,
+                                        isAiLoading = eobsIsAiLoading,
+                                        authError = eobsAuthError,
+                                        onSaveGatewayConfig = { cfg -> viewModel.saveEObsGatewayConfig(cfg) },
+                                        onLogin = { u, c -> viewModel.loginEObs(u, c) },
+                                        onLogout = { viewModel.logoutEObs() },
+                                        onClearAuthError = { viewModel.clearEObsAuthError() },
+                                        onRefreshFeed = { viewModel.refreshEObsFeed(reset = true) },
+                                        onLoadMoreFeed = { viewModel.loadMoreEObsFeed() },
+                                        onRefreshTracker = { viewModel.refreshEObsTracker() },
+                                        onFlushOutbox = { viewModel.flushEObsOutbox() },
+                                        onRequestAiAssist = { desc, cont, loc, onRes ->
+                                            viewModel.requestEObsAiAssist(desc, cont, loc, onRes)
+                                        },
+                                        onSubmitObservation = { cont, loc, desc, fType, hType, sev, act, due, assign, captured, entryFlag, incidentDate, lateReason, onOk ->
+                                            viewModel.submitEObsObservation(
+                                                contractor = cont,
+                                                location = loc,
+                                                description = desc,
+                                                findingType = fType,
+                                                hazardType = hType,
+                                                severity = sev,
+                                                correctiveAction = act,
+                                                dueDate = due,
+                                                assignedTo = assign,
+                                                capturedEvidence = captured,
+                                                entryFlag = entryFlag,
+                                                incidentDate = incidentDate,
+                                                lateEntryReason = lateReason,
+                                                onSuccess = onOk
+                                            )
+                                        },
+                                        onUpdateObservationAction = { obs, st, notes, rating, captured, onDone ->
+                                            viewModel.updateEObsObservationAction(obs, st, notes, rating, captured, onDone)
+                                        },
+                                        onSendReminder = { obsId -> viewModel.sendEObsReminder(obsId) },
+                                        showHeader = false,
+                                        showSubTabs = false,
+                                        externalSubTab = 2,
+                                        currentUserName = inspectorName.ifBlank { currentUser?.displayName.orEmpty() },
+                                        currentUserCompany = companyName.ifBlank { currentUser?.company.orEmpty() }
+                                    )
+                                }
+                                AppNavTab.INTEGRITY -> {
+                                    IntegrityVerifierScreen(
+                                        language = appLanguage,
+                                        ledgerEvents = auditLedgerEvents,
+                                        report = integrityAuditReport,
+                                        onRunVerify = { viewModel.runVerifyIntegrity() }
+                                    )
+                                }
+                                AppNavTab.SETTINGS -> {
+                                    SettingsScreen(
+                                        currentSection = settingsSection,
+                                        onSelectSection = { section -> viewModel.openSettingsSection(section) },
+                                        language = appLanguage,
+                                        inspectorName = inspectorName,
+                                        companyName = companyName,
+                                        inspectorRole = inspectorRole,
+                                        inspectorCert = inspectorCert,
+                                        currentUser = currentUser,
+                                        activeProject = activeProject,
+                                        checklistItems = checklistItems,
+                                        availableCategories = availableCategories,
+                                        selectedCategories = selectedCategories,
+                                        onToggleCategory = { viewModel.toggleCategory(it) },
+                                        onSelectAllCategories = { viewModel.selectAllCategories() },
+                                        scriptUrl = scriptUrl,
+                                        isGasEnabled = isGasEnabled,
+                                        firebaseUrl = firebaseUrl,
+                                        isFirebaseEnabled = isFirebaseEnabled,
+                                        notifPicAlerts = notifPicAlerts,
+                                        notifCriticalAlerts = notifCriticalAlerts,
+                                        notifDraftReminder = notifDraftReminder,
+                                        hapticFeedbackEnabled = hapticFeedbackEnabled,
+                                        pendingSyncCount = pendingSyncCount,
+                                        onRetryPendingSync = { viewModel.retryPendingSync() },
+                                        isCloudSyncing = isCloudSyncing,
+                                        lastCloudSyncAt = lastCloudSyncAt,
+                                        themeMode = appThemeMode,
+                                        onThemeModeChange = { viewModel.setAppThemeMode(it) },
+                                        onToggleNotifPic = { viewModel.setNotifPicAlerts(it) },
+                                        onToggleNotifCritical = { viewModel.setNotifCriticalAlerts(it) },
+                                        onToggleNotifDraft = { viewModel.setNotifDraftReminder(it) },
+                                        onToggleHaptic = { viewModel.setHapticFeedbackEnabled(it) },
+                                        onLanguageChange = { viewModel.setLanguage(it) },
+                                        onSaveProfile = { comp, role, cert ->
+                                            viewModel.saveProfileDetails(comp, role, cert)
+                                        },
+                                        onSaveCloudSettings = { sUrl, gEn, fUrl, fEn, pubGlobal ->
+                                            viewModel.saveCloudSettings(sUrl, gEn, fUrl, fEn, pubGlobal)
+                                        },
+                                        isDatabaseAdminUnlocked = isDatabaseAdminUnlocked,
+                                        onUnlockDatabaseAdmin = { pass -> viewModel.unlockDatabaseAdmin(pass) },
+                                        onLockDatabaseAdmin = { viewModel.lockDatabaseAdmin() },
+                                        onTestGas = { viewModel.testGasConnection() },
+                                        onTestFirebase = { viewModel.testFirebaseConnection() },
+                                        onRefreshCloud = { viewModel.refreshFirestoreData() },
+                                        onOpenProjectDialog = { showProjectSelectDialog = true },
+                                        onOpenGasGuide = { showGasGuideDialog = true },
+                                        onOpenChecklistManager = { showChecklistManagerDialog = true },
+                                        onOpenAuthDialog = { showAuthDialog = true },
+                                        onSignOut = { viewModel.signOut() },
+                                        onDeleteAccount = { pass, onSuccess, onRequiresReauth, onError ->
+                                            viewModel.deleteMyAccount(pass, onSuccess, onRequiresReauth, onError)
+                                        },
+                                        eobsGatewayMode = eobsGatewayConfig.mode,
+                                        onOpenEObsGateway = { viewModel.selectTab(AppNavTab.TRACKER) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -681,6 +1080,27 @@ fun LsrInspectionApp(
             }
         }
     }
+    }
+
+    if (showNotificationsSheet) {
+        NotificationsQuickSheet(
+            language = appLanguage,
+            notifications = notificationsWindow,
+            unreadCount = unreadNotificationsCount,
+            onMarkRead = { viewModel.markNotificationRead(it) },
+            onMarkAllRead = { viewModel.markAllNotificationsRead() },
+            onOpenInFeed = { notif ->
+                showNotificationsSheet = false
+                if (notif.ruleId.startsWith("OBS-", ignoreCase = true) || notif.title.contains("e.Obs", ignoreCase = true)) {
+                    viewModel.selectFeedModule(FeedModule.EOBS)
+                } else {
+                    viewModel.selectFeedModule(FeedModule.LSR)
+                }
+                viewModel.selectTab(AppNavTab.FEED)
+            },
+            onDismiss = { showNotificationsSheet = false }
+        )
+    }
 
     // Modal Dialogs
     if (showGasGuideDialog) {
@@ -713,11 +1133,10 @@ fun LsrInspectionApp(
             answeredCount = answeredCount,
             unansweredCount = unansweredCount,
             totalCount = totalCount,
-            scriptUrl = scriptUrl,
             isSubmitting = isSubmitting,
-            onSubmit = {
+            onSubmit = { entryFlag, incidentDate, lateReason ->
                 showSubmitConfirmationDialog = false
-                viewModel.submitReport()
+                viewModel.submitReport(entryFlag, incidentDate, lateReason)
             },
             onDismiss = {
                 if (!isSubmitting) showSubmitConfirmationDialog = false
@@ -1760,11 +2179,50 @@ fun SubmitConfirmationDialog(
     answeredCount: Int,
     unansweredCount: Int,
     totalCount: Int,
-    scriptUrl: String,
     isSubmitting: Boolean = false,
-    onSubmit: () -> Unit,
+    onSubmit: (entryFlag: String, incidentDate: String, lateEntryReason: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var locState by remember { mutableStateOf<LocationCheckResult?>(null) }
+    var checkingGps by remember { mutableStateOf(true) }
+    var isLateEntry by remember { mutableStateOf(false) }
+    var incidentDate by remember { mutableStateOf("") }
+    var lateEntryReason by remember { mutableStateOf("") }
+
+    var hasLocationPermission by remember {
+        mutableStateOf(LocationGuard.hasLocationPermission(context))
+    }
+
+    val locPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasLocationPermission = LocationGuard.hasLocationPermission(context)
+        if (hasLocationPermission) {
+            scope.launch {
+                checkingGps = true
+                locState = LocationGuard.acquireVerifiedLocation(context)
+                checkingGps = false
+            }
+        } else {
+            checkingGps = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (hasLocationPermission) {
+            checkingGps = true
+            locState = LocationGuard.acquireVerifiedLocation(context)
+            checkingGps = false
+        } else {
+            checkingGps = false
+        }
+    }
+
+    val isGpsVerified = locState is LocationCheckResult.VerifiedFix
+    val canSubmit = !isSubmitting && isGpsVerified && (!isLateEntry || (incidentDate.isNotBlank() && lateEntryReason.isNotBlank()))
+
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Card(
             shape = RoundedCornerShape(24.dp),
@@ -1775,8 +2233,9 @@ fun SubmitConfirmationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1828,6 +2287,119 @@ fun SubmitConfirmationDialog(
                     }
                 }
 
+                // Live Anti-Fake GPS Verification Banner
+                val gpsColor = when (locState) {
+                    is LocationCheckResult.VerifiedFix -> BrandEmerald
+                    is LocationCheckResult.MockDetected -> DangerRed
+                    else -> AmberGold
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = gpsColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, gpsColor.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isGpsVerified) Icons.Default.GpsFixed else Icons.Default.GpsOff,
+                            contentDescription = null,
+                            tint = gpsColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = when (val st = locState) {
+                                is LocationCheckResult.VerifiedFix ->
+                                    if (language == AppLanguage.ID) "Lokasi perangkat terverifikasi"
+                                    else "Device location verified"
+                                is LocationCheckResult.MockDetected -> st.message
+                                is LocationCheckResult.Unavailable -> st.reason
+                                null -> if (checkingGps) "Memverifikasi lokasi..." else "Menunggu lokasi..."
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = gpsColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!hasLocationPermission) {
+                            TextButton(onClick = {
+                                locPermLauncher.launch(
+                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                )
+                            }) {
+                                Text(
+                                    text = AppStrings.get("loc_disclosure_agree", language),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else if (!isGpsVerified) {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    checkingGps = true
+                                    locState = LocationGuard.acquireVerifiedLocation(context)
+                                    checkingGps = false
+                                }
+                            }) {
+                                Text("Retry", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (!hasLocationPermission) {
+                    Text(
+                        text = AppStrings.get("loc_disclosure_body", language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp
+                    )
+                }
+
+                // Late Entry Mode Toggle (captured_at stays locked to device real-time)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isLateEntry) AmberGold.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, if (isLateEntry) AmberGold.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = AppStrings.get("late_entry_toggle", language),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(checked = isLateEntry, onCheckedChange = { isLateEntry = it })
+                        }
+                        if (isLateEntry) {
+                            OutlinedTextField(
+                                value = incidentDate,
+                                onValueChange = { incidentDate = it },
+                                label = { Text(AppStrings.get("late_entry_incident_date", language), fontSize = 11.sp) },
+                                placeholder = { Text("YYYY-MM-DD HH:mm") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = lateEntryReason,
+                                onValueChange = { lateEntryReason = it },
+                                label = { Text(AppStrings.get("late_entry_reason", language), fontSize = 11.sp) },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -1841,8 +2413,14 @@ fun SubmitConfirmationDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = onSubmit,
-                        enabled = !isSubmitting,
+                        onClick = {
+                            onSubmit(
+                                if (isLateEntry) "LATE_ENTRY" else "ON_TIME",
+                                incidentDate.trim(),
+                                lateEntryReason.trim()
+                            )
+                        },
+                        enabled = canSubmit,
                         colors = ButtonDefaults.buttonColors(containerColor = SafetyTeal),
                         shape = RoundedCornerShape(14.dp)
                     ) {

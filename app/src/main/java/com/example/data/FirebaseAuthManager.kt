@@ -2,8 +2,10 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,7 @@ data class UserProfile(
     val company: String = "HSSE Tech Operations",
     val role: String = "Lead HSE Inspector",
     val certification: String = "NEBOSH / AK3 Umum",
+    val photoUrl: String = "",
     val isEmailVerified: Boolean = false,
     val creationTime: Long = 0L
 )
@@ -66,6 +69,7 @@ class FirebaseAuthManager(private val context: Context) {
             company = defaultCompany,
             role = defaultRole,
             certification = defaultCert,
+            photoUrl = user.photoUrl?.toString().orEmpty(),
             isEmailVerified = user.isEmailVerified,
             creationTime = user.metadata?.creationTimestamp ?: System.currentTimeMillis()
         )
@@ -213,6 +217,105 @@ class FirebaseAuthManager(private val context: Context) {
         val mainPrefs = context.getSharedPreferences("lsr_prefs", Context.MODE_PRIVATE)
         mainPrefs.edit().apply {
             remove("inspector_uid")
+            apply()
+        }
+    }
+
+    class RequiresRecentLoginException(message: String) : Exception(message)
+
+    fun needsRecentLoginForDeletion(): Boolean {
+        val user = auth.currentUser ?: return false
+        val lastSignIn = user.metadata?.lastSignInTimestamp ?: return false
+        return (System.currentTimeMillis() - lastSignIn) > 4 * 60 * 1000L
+    }
+
+    suspend fun reauthenticateIfNeeded(
+        currentPassword: String?,
+        language: AppLanguage = AppLanguage.ID
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val user = auth.currentUser ?: return@withContext Result.success(Unit)
+            val pass = currentPassword?.trim().orEmpty()
+            val email = user.email.orEmpty()
+            if (pass.isNotBlank() && email.isNotBlank()) {
+                user.reauthenticate(EmailAuthProvider.getCredential(email, pass)).await()
+            } else if (needsRecentLoginForDeletion()) {
+                return@withContext Result.failure(
+                    RequiresRecentLoginException(
+                        if (language == AppLanguage.ID)
+                            "Demi keamanan, masukkan kata sandi Anda saat ini untuk mengonfirmasi penghapusan akun."
+                        else
+                            "For security, please enter your current password to confirm account deletion."
+                    )
+                )
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(mapFirebaseException(e, language))
+        }
+    }
+
+    suspend fun deleteCurrentFirebaseUser(
+        language: AppLanguage = AppLanguage.ID
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val user = auth.currentUser
+            val uid = user?.uid ?: _currentUser.value?.uid
+            if (user != null) {
+                user.delete().await()
+            }
+            clearLocalAccountState(uid)
+            Result.success(Unit)
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(
+                RequiresRecentLoginException(
+                    if (language == AppLanguage.ID)
+                        "Sesi login sudah terlalu lama. Masukkan kata sandi Anda untuk menghapus akun."
+                    else
+                        "Your session is too old. Please enter your password to delete your account."
+                )
+            )
+        } catch (e: Exception) {
+            val raw = e.message.orEmpty()
+            if (raw.contains("REQUIRES_RECENT_LOGIN", ignoreCase = true) ||
+                raw.contains("recent authentication", ignoreCase = true)
+            ) {
+                Result.failure(
+                    RequiresRecentLoginException(
+                        if (language == AppLanguage.ID)
+                            "Sesi login sudah terlalu lama. Masukkan kata sandi Anda untuk menghapus akun."
+                        else
+                            "Your session is too old. Please enter your password to delete your account."
+                    )
+                )
+            } else {
+                Result.failure(mapFirebaseException(e, language))
+            }
+        }
+    }
+
+    fun clearLocalAccountState(uid: String? = null) {
+        val targetUid = uid ?: _currentUser.value?.uid
+        try {
+            auth.signOut()
+        } catch (_: Exception) {}
+        _currentUser.value = null
+        prefs.edit().apply {
+            if (!targetUid.isNullOrBlank()) {
+                remove("company_$targetUid")
+                remove("role_$targetUid")
+                remove("cert_$targetUid")
+            }
+            apply()
+        }
+        val mainPrefs = context.getSharedPreferences("lsr_prefs", Context.MODE_PRIVATE)
+        mainPrefs.edit().apply {
+            remove("inspector_uid")
+            remove("inspector_email")
+            remove("inspector_name")
+            remove("inspector_role")
+            remove("inspector_cert")
+            remove("company_name")
             apply()
         }
     }

@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,10 +15,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import com.example.data.*
+import com.example.ui.components.ComplianceLinks
 import com.example.ui.theme.*
 
 @Composable
@@ -29,12 +36,26 @@ fun ProfileAccountContent(
     currentUser: UserProfile?,
     onSaveProfile: (company: String, role: String, cert: String) -> Unit,
     onOpenAuthDialog: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onDeleteAccount: (
+        currentPassword: String?,
+        onSuccess: () -> Unit,
+        onRequiresReauth: (String) -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> }
 ) {
+    val context = LocalContext.current
     val isId = language == AppLanguage.ID
     var inputCompany by remember(companyName) { mutableStateOf(companyName) }
     var inputRole by remember(inspectorRole) { mutableStateOf(inspectorRole) }
     var inputCert by remember(inspectorCert) { mutableStateOf(inspectorCert) }
+
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deletePassword by remember { mutableStateOf("") }
+    var deletePasswordVisible by remember { mutableStateOf(false) }
+    var requirePasswordField by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
 
     // Firebase Auth Account Status Card
     Card(
@@ -298,5 +319,171 @@ fun ProfileAccountContent(
                 Text(AppStrings.get("save_profile_btn", language), fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (currentUser != null) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = DangerRed.copy(alpha = 0.06f)),
+            border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = DangerRed, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = AppStrings.get("delete_account_section", language),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = DangerRed
+                    )
+                }
+                Text(
+                    text = AppStrings.get("delete_account_desc", language),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        deleteError = null
+                        deletePassword = ""
+                        requirePasswordField = false
+                        showDeleteConfirm = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed),
+                    border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(AppStrings.get("delete_account_btn", language), fontWeight = FontWeight.Bold)
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, ComplianceLinks.ACCOUNT_DELETION_URL.toUri()))
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp), tint = SafetyBlue)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = AppStrings.get("delete_account_web_btn", language),
+                        fontSize = 12.sp,
+                        color = SafetyBlue
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showDeleteConfirm = false },
+            icon = { Icon(Icons.Default.WarningAmber, contentDescription = null, tint = DangerRed) },
+            title = {
+                Text(
+                    text = AppStrings.get("delete_account_confirm_title", language),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = AppStrings.get("delete_account_confirm_desc", language),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    val isFirebaseAccount = currentUser != null &&
+                        !currentUser.uid.startsWith("demo_") &&
+                        !currentUser.uid.startsWith("gas_")
+                    if (isFirebaseAccount && requirePasswordField) {
+                        OutlinedTextField(
+                            value = deletePassword,
+                            onValueChange = {
+                                deletePassword = it
+                                deleteError = null
+                            },
+                            label = { Text(AppStrings.get("delete_account_password_label", language)) },
+                            placeholder = { Text(AppStrings.get("delete_account_password_hint", language), fontSize = 12.sp) },
+                            singleLine = true,
+                            visualTransformation = if (deletePasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { deletePasswordVisible = !deletePasswordVisible }) {
+                                    Icon(
+                                        imageVector = if (deletePasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (!deleteError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = DangerRed.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = deleteError.orEmpty(),
+                                color = DangerRed,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isDeletingAccount = true
+                        deleteError = null
+                        onDeleteAccount(
+                            deletePassword.takeIf { it.isNotBlank() },
+                            {
+                                isDeletingAccount = false
+                                showDeleteConfirm = false
+                            },
+                            { msg ->
+                                isDeletingAccount = false
+                                requirePasswordField = true
+                                deleteError = msg
+                            },
+                            { msg ->
+                                isDeletingAccount = false
+                                deleteError = msg
+                            }
+                        )
+                    },
+                    enabled = !isDeletingAccount,
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                ) {
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(AppStrings.get("delete_account_btn", language), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    enabled = !isDeletingAccount
+                ) {
+                    Text(AppStrings.get("cancel_btn", language))
+                }
+            }
+        )
     }
 }

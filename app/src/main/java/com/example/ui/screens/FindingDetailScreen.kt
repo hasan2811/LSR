@@ -1,10 +1,6 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,15 +25,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.data.*
+import com.example.ui.components.CameraXCaptureDialog
 import com.example.ui.theme.*
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -56,37 +53,35 @@ fun FindingDetailScreen(
     onSubmitAction: (correctiveAction: String, evidenceNotes: String) -> Unit,
     onVerifyAndClose: (rating: Int, comment: String) -> Unit,
     onReopen: (reason: String) -> Unit,
-    onAttachEvidencePhoto: (Uri) -> Unit = {},
+    onAttachEvidencePhoto: (CapturedEvidenceResult) -> Unit = {},
     onSendMessage: (String) -> Unit = {},
     onSendReminder: () -> Unit = {},
-    onDeleteFinding: () -> Unit,
     canManageFinding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val actionLogs by actionLogsFlow.collectAsState(initial = emptyList())
 
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) onAttachEvidencePhoto(uri)
-    }
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        val uri = pendingCameraUri
-        if (success && uri != null) {
-            onAttachEvidencePhoto(uri)
-        }
-    }
+    var showCameraDialog by remember { mutableStateOf(false) }
 
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
     val formattedDate = remember(finding.timestamp) { dateFormat.format(Date(finding.timestamp)) }
 
     // Dialog state for Reassigning PIC
     var showAssignPicDialog by remember { mutableStateOf(false) }
-    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    if (showCameraDialog) {
+        CameraXCaptureDialog(
+            recordId = "LSR-${finding.id}-${finding.ruleId}",
+            statusLabel = finding.status,
+            entryFlag = finding.entryFlag,
+            onDismiss = { showCameraDialog = false },
+            onCaptured = { captured ->
+                showCameraDialog = false
+                onAttachEvidencePhoto(captured)
+            }
+        )
+    }
 
     // Form states
     var correctiveActionInput by remember(finding.correctiveAction) { mutableStateOf(finding.correctiveAction) }
@@ -130,7 +125,10 @@ fun FindingDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier.testTag("finding_detail_back_btn")
@@ -142,17 +140,21 @@ fun FindingDetailScreen(
                             )
                         }
                         Spacer(modifier = Modifier.width(4.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Finding #${finding.ruleId}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = finding.area,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -196,11 +198,17 @@ fun FindingDetailScreen(
                             Icon(Icons.Default.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.primary)
                         }
 
-                        // Delete option (RBAC: Lead/Auditor only, non-PIC)
-                        if (canManageFinding) {
-                            IconButton(onClick = { showDeleteConfirmDialog = true }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = DangerRed)
-                            }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = SafetyTeal.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "APPEND-ONLY",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                color = SafetyTeal,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
                         }
                     }
                 }
@@ -580,6 +588,9 @@ fun FindingDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -587,7 +598,10 @@ fun FindingDetailScreen(
                                     Text(
                                         text = AppStrings.get("photo_evidence_title", language),
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                 }
                                 if (finding.evidencePhotoUrl.isNotBlank() || finding.evidencePhotoUri.isNotBlank()) {
@@ -600,6 +614,8 @@ fun FindingDetailScreen(
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (finding.evidencePhotoUrl.isNotBlank()) SafetyTeal else AmberGold,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -620,38 +636,26 @@ fun FindingDetailScreen(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Text(
+                                text = AppStrings.get("camera_vault_only_note", language),
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            FilledTonalButton(
+                                onClick = { showCameraDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = SafetyBlue.copy(alpha = 0.14f),
+                                    contentColor = SafetyBlue
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        galleryLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(AppStrings.get("photo_pick_gallery", language), fontSize = 11.sp, maxLines = 1)
-                                }
-                                FilledTonalButton(
-                                    onClick = {
-                                        val dir = File(context.cacheDir, "camera_temp").apply { mkdirs() }
-                                        val tmp = File(dir, "capture_${finding.id}_${System.currentTimeMillis()}.jpg")
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tmp)
-                                        pendingCameraUri = uri
-                                        cameraLauncher.launch(uri)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(AppStrings.get("photo_take_camera", language), fontSize = 11.sp, maxLines = 1)
-                                }
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(AppStrings.get("camera_vault_btn", language), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                     }
@@ -991,6 +995,64 @@ fun FindingDetailScreen(
                 }
             }
 
+            // 4.8 Concise Audit Status Strip (Full SHA-256 & GPS telemetry stay in backend & Integrity Verifier)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BrandEmerald.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.3f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = BrandEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (language == AppLanguage.ID) "Rekam Jejak Terverifikasi" else "Verified Audit Record",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandEmerald
+                            )
+                        }
+                        if (finding.entryFlag == "LATE_ENTRY") {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AmberGold.copy(alpha = 0.2f)
+                            ) {
+                                Text(
+                                    text = "LATE ENTRY",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = AmberGold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (finding.entryFlag == "LATE_ENTRY") {
+                        Text(
+                            text = "${finding.incidentDate.ifBlank { "-" }} • ${finding.lateEntryReason.ifBlank { "-" }}",
+                            fontSize = 11.sp,
+                            color = AmberGold
+                        )
+                    }
+                }
+            }
+
             // 5. Audit Trail & Action History Logs (Chronological Timeline)
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -1063,31 +1125,6 @@ fun FindingDetailScreen(
             onConfirm = { name, email, role ->
                 onAssignPic(name, email, role)
                 showAssignPicDialog = false
-            }
-        )
-    }
-
-    // Modal: Delete Confirm Dialog
-    if (showDeleteConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            title = { Text("Hapus Temuan Ini?") },
-            text = { Text("Temuan #${finding.ruleId} di area ${finding.area} akan dihapus secara permanen dari perangkat lokal.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        onDeleteFinding()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
-                ) {
-                    Text("Hapus Permanen")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                    Text("Batal")
-                }
             }
         )
     }

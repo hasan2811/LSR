@@ -58,7 +58,18 @@ data class InspectionRecord(
     val isSynced: Boolean = false,
     val projectId: String = "",
     val company: String = "",
-    val lsrCategories: String = ""
+    val lsrCategories: String = "",
+    val capturedAt: Long = timestamp,
+    val gpsTime: Long = 0L,
+    val serverReceivedAt: Long = 0L,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracyMeters: Float = 0f,
+    val entryFlag: String = "ON_TIME",
+    val incidentDate: String = "",
+    val lateEntryReason: String = "",
+    val prevHash: String = "",
+    val recordHash: String = ""
 )
 
 data class InspectionSummary(
@@ -137,7 +148,19 @@ data class FindingItem(
     val company: String = "",
     val remoteDocId: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    val capturedAt: Long = timestamp,
+    val gpsTime: Long = 0L,
+    val serverReceivedAt: Long = 0L,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracyMeters: Float = 0f,
+    val photoSha256: String = "",
+    val prevHash: String = "",
+    val recordHash: String = "",
+    val entryFlag: String = "ON_TIME",
+    val incidentDate: String = "",
+    val lateEntryReason: String = ""
 ) {
     fun slaDeadlineTimestamp(): Long = timestamp + (if (isCritical) 24L else 72L) * 3_600_000L
 
@@ -162,6 +185,41 @@ data class ActionHistoryLog(
     val notes: String = "",
     val rating: Int = 0,
     val timestamp: Long = System.currentTimeMillis(),
+    val isSynced: Boolean = false
+)
+
+@Entity(
+    tableName = "audit_ledger_events",
+    indices = [
+        Index(value = ["recordId", "sequenceIndex"], name = "idx_ledger_record_seq"),
+        Index(value = ["isSynced", "sequenceIndex"], name = "idx_ledger_sync_seq"),
+        Index(value = ["module", "sequenceIndex"], name = "idx_ledger_module_seq")
+    ]
+)
+data class AuditLedgerEvent(
+    @PrimaryKey(autoGenerate = true) val sequenceIndex: Long = 0L,
+    val recordId: String,
+    val module: String, // "EOBS" or "LSR"
+    val eventType: String,
+    val lsrRuleId: String = "",
+    val category: String = "",
+    val status: String = "",
+    val actorId: String = "",
+    val capturedAt: Long,
+    val gpsTime: Long,
+    val serverReceivedAt: Long = 0L,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float,
+    val photoPath: String = "",
+    val photoSha256: String = "NO_PHOTO",
+    val prevHash: String,
+    val recordHash: String,
+    val entryFlag: String = "ON_TIME", // "ON_TIME" or "LATE_ENTRY"
+    val incidentDate: String = "",
+    val lateEntryReason: String = "",
+    val encryptedPayload: String = "",
+    val hmacSignature: String = "",
     val isSynced: Boolean = false
 )
 

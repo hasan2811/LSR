@@ -14,9 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         InspectionRecord::class,
         FindingItem::class,
         ActionHistoryLog::class,
-        AppNotification::class
+        AppNotification::class,
+        EObsObservationEntity::class,
+        AuditLedgerEvent::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,6 +66,123 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `eobs_observations` (
+                        `tenantKey` TEXT NOT NULL,
+                        `observationId` TEXT NOT NULL,
+                        `timestampText` TEXT NOT NULL,
+                        `dateText` TEXT NOT NULL,
+                        `weekText` TEXT NOT NULL,
+                        `location` TEXT NOT NULL,
+                        `generalContractor` TEXT NOT NULL,
+                        `typeOfFinding` TEXT NOT NULL,
+                        `typeOfHazard` TEXT NOT NULL,
+                        `findingDescription` TEXT NOT NULL,
+                        `photoOfFindingUrl` TEXT NOT NULL,
+                        `findingSeverity` TEXT NOT NULL,
+                        `correctiveAction` TEXT NOT NULL,
+                        `dueDate` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `closeOutEvidenceUrl` TEXT NOT NULL,
+                        `reportedBy` TEXT NOT NULL,
+                        `assignedTo` TEXT NOT NULL,
+                        `rating` INTEGER NOT NULL,
+                        `isOverdue` INTEGER NOT NULL,
+                        `isSynced` INTEGER NOT NULL,
+                        `pendingAction` TEXT NOT NULL,
+                        `localPhotoUri` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`tenantKey`, `observationId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_eobs_tenant_ts ON eobs_observations(tenantKey, updatedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_eobs_sync ON eobs_observations(tenantKey, isSynced)")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audit_ledger_events` (
+                        `sequenceIndex` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `recordId` TEXT NOT NULL,
+                        `module` TEXT NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `lsrRuleId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `actorId` TEXT NOT NULL,
+                        `capturedAt` INTEGER NOT NULL,
+                        `gpsTime` INTEGER NOT NULL,
+                        `serverReceivedAt` INTEGER NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `accuracyMeters` REAL NOT NULL,
+                        `photoPath` TEXT NOT NULL,
+                        `photoSha256` TEXT NOT NULL,
+                        `prevHash` TEXT NOT NULL,
+                        `recordHash` TEXT NOT NULL,
+                        `entryFlag` TEXT NOT NULL,
+                        `incidentDate` TEXT NOT NULL,
+                        `lateEntryReason` TEXT NOT NULL,
+                        `encryptedPayload` TEXT NOT NULL,
+                        `hmacSignature` TEXT NOT NULL,
+                        `isSynced` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_ledger_record_seq ON audit_ledger_events(recordId, sequenceIndex)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_ledger_sync_seq ON audit_ledger_events(isSynced, sequenceIndex)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_ledger_module_seq ON audit_ledger_events(module, sequenceIndex)")
+
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN capturedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE inspection_records SET capturedAt = timestamp WHERE capturedAt = 0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN gpsTime INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN serverReceivedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN latitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN longitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN accuracyMeters REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN entryFlag TEXT NOT NULL DEFAULT 'ON_TIME'")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN incidentDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN lateEntryReason TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN prevHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE inspection_records ADD COLUMN recordHash TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN capturedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE finding_items SET capturedAt = timestamp WHERE capturedAt = 0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN gpsTime INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN serverReceivedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN latitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN longitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN accuracyMeters REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN photoSha256 TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN prevHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN recordHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN entryFlag TEXT NOT NULL DEFAULT 'ON_TIME'")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN incidentDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE finding_items ADD COLUMN lateEntryReason TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN capturedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE eobs_observations SET capturedAt = updatedAt WHERE capturedAt = 0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN gpsTime INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN serverReceivedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN latitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN longitude REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN accuracyMeters REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN photoSha256 TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN prevHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN recordHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN entryFlag TEXT NOT NULL DEFAULT 'ON_TIME'")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN incidentDate TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE eobs_observations ADD COLUMN lateEntryReason TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -71,7 +190,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lsr_database"
                 )
-                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .fallbackToDestructiveMigration(dropAllTables = false)
                 .build()
                 INSTANCE = instance

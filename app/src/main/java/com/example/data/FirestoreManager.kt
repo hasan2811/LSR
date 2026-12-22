@@ -246,7 +246,7 @@ class FirestoreManager(private val context: Context) {
                     }
                     if (doc != null && doc.exists()) {
                         val url = doc.getString("gasWebhookUrl")?.trim() ?: ""
-                        if (url.startsWith("http")) {
+                        if (url.startsWith("https://", ignoreCase = true)) {
                             _remoteGasConfig.value = GasRemoteConfig(
                                 webhookUrl = url,
                                 isGasEnabled = doc.getBoolean("isGasEnabled") ?: true,
@@ -327,11 +327,11 @@ class FirestoreManager(private val context: Context) {
                         "Flare Platform & Bridge"
                     ),
                     customObservationCategories = listOf(
-                        "Safe Act",
-                        "Unsafe Act",
+                        "Unsafe Action",
                         "Unsafe Condition",
-                        "Near Miss",
-                        "LSR Non-Compliance"
+                        "Nearmiss",
+                        "Safe Action",
+                        "Safe Condition"
                     )
                 )
 
@@ -736,6 +736,43 @@ class FirestoreManager(private val context: Context) {
     }
 
     /**
+     * Deletes or anonymizes the user's personal profile document in Firestore `users/{uid}`
+     * for Play Store Account Deletion compliance without deleting append-only safety logs.
+     */
+    suspend fun deleteOrScrubUserDocument(uid: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (uid.isBlank() || uid.startsWith("demo_") || uid.startsWith("gas_")) {
+            return@withContext Result.success(Unit)
+        }
+        try {
+            firestore.collection("users").document(uid).delete().await()
+            Log.d(tag, "Deleted Firestore user profile $uid")
+            Result.success(Unit)
+        } catch (deleteErr: Exception) {
+            Log.w(tag, "Direct Firestore user delete fallback to PII scrub: ${deleteErr.message}")
+            try {
+                val scrubbed = hashMapOf<String, Any>(
+                    "uid" to uid,
+                    "displayName" to "Deleted Account",
+                    "displayNameLowercase" to "deleted account",
+                    "email" to "deleted_${uid.take(8)}@deleted.local",
+                    "company" to "",
+                    "position" to "",
+                    "photoURL" to "",
+                    "fcmToken" to "",
+                    "projectIds" to emptyList<String>(),
+                    "searchKeywords" to emptyList<String>(),
+                    "updatedAt" to System.currentTimeMillis()
+                )
+                firestore.collection("users").document(uid).set(scrubbed, SetOptions.merge()).await()
+                Result.success(Unit)
+            } catch (scrubErr: Exception) {
+                Log.w(tag, "Firestore user scrub failed: ${scrubErr.message}")
+                Result.failure(scrubErr)
+            }
+        }
+    }
+
+    /**
      * Get only users belonging to the specified Project Circle.
      * Enforces Circle / Tenant isolation.
      */
@@ -1040,6 +1077,51 @@ class FirestoreManager(private val context: Context) {
                 }
             }
         awaitClose { registration.remove() }
+    }
+
+    suspend fun appendAuditLedgerToFirestore(
+        projectId: String,
+        event: AuditLedgerEvent
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        try {
+            val projId = projectId.ifBlank { _activeProject.value?.id ?: "lower-zakum-operations" }
+            val docId = "seq_${event.sequenceIndex}_${event.recordHash.take(12)}"
+            val now = System.currentTimeMillis()
+            val doc = hashMapOf<String, Any>(
+                "sequenceIndex" to event.sequenceIndex,
+                "recordId" to event.recordId,
+                "module" to event.module,
+                "eventType" to event.eventType,
+                "lsrRuleId" to event.lsrRuleId,
+                "category" to event.category,
+                "status" to event.status,
+                "actorId" to event.actorId,
+                "capturedAt" to event.capturedAt,
+                "gpsTime" to event.gpsTime,
+                "serverReceivedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                "serverReceivedAtEpoch" to now,
+                "latitude" to event.latitude,
+                "longitude" to event.longitude,
+                "accuracyMeters" to event.accuracyMeters,
+                "photoSha256" to event.photoSha256,
+                "prevHash" to event.prevHash,
+                "recordHash" to event.recordHash,
+                "entryFlag" to event.entryFlag,
+                "incidentDate" to event.incidentDate,
+                "lateEntryReason" to event.lateEntryReason,
+                "hmacSignature" to event.hmacSignature
+            )
+            firestore.collection("projects")
+                .document(projId)
+                .collection("audit_ledger")
+                .document(docId)
+                .set(doc, SetOptions.merge())
+                .await()
+            Result.success(now)
+        } catch (e: Exception) {
+            Log.w(tag, "Audit ledger Firestore append note: ${e.message}")
+            Result.failure(e)
+        }
     }
 
     fun cleanup() {

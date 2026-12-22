@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -12,16 +13,15 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.security.SecurityNetworkClient
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,21 +32,16 @@ class SyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val okHttpClient get() = SecurityNetworkClient.okHttpClient
 
     override suspend fun doWork(): Result {
         val dao = AppDatabase.getDatabase(applicationContext).lsrDao()
         val prefs = applicationContext.getSharedPreferences("lsr_prefs", Context.MODE_PRIVATE)
         val fsPrefs = applicationContext.getSharedPreferences("lsr_firestore_prefs", Context.MODE_PRIVATE)
 
-        val isGasEnabled = prefs.getBoolean("is_gas_sync_enabled", true)
-        val scriptUrl = prefs.getString("script_url", "")?.ifBlank { GoogleAppsScriptSnippet.DEFAULT_WEBHOOK_URL }
-            ?: GoogleAppsScriptSnippet.DEFAULT_WEBHOOK_URL
-        val isFirebaseEnabled = prefs.getBoolean("is_firebase_sync_enabled", true)
+        val isGasEnabled = prefs.getBoolean("is_gas_sync_enabled", false)
+        val scriptUrl = prefs.getString("script_url", "")?.trim().orEmpty()
+        val isFirebaseEnabled = prefs.getBoolean("is_firebase_sync_enabled", false)
         val firebaseUrl = prefs.getString("firebase_url", "https://lowerzakum-482af-default-rtdb.firebaseio.com") ?: ""
         val activeProjId = fsPrefs.getString("active_project_id", "default_proj")?.ifBlank { "default_proj" } ?: "default_proj"
 
@@ -87,7 +82,7 @@ class SyncWorker(
                     anyTransientFailure = true
                 }
 
-                if (!synced && firebaseUrl.isNotBlank()) {
+                if (!synced && SecurityNetworkClient.isValidHttpsUrl(firebaseUrl)) {
                     try {
                         val idToken = currentUser?.getIdToken(false)?.await()?.token
                         val cleanUrl = firebaseUrl.trimEnd('/')
@@ -98,12 +93,12 @@ class SyncWorker(
                             put("inspectorName", record.inspectorName)
                             put("area", record.area)
                             put("timestamp", record.timestamp)
+                            put("capturedAt", record.capturedAt)
+                            put("gpsTime", record.gpsTime)
+                            put("recordHash", record.recordHash)
                             put("score", record.score)
                         }
-                        val req = Request.Builder()
-                            .url(finalUrl)
-                            .put(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                            .build()
+                        val req = SecurityNetworkClient.buildSignedPutRequest(finalUrl, payload.toString())
                         okHttpClient.newCall(req).execute().use { resp ->
                             if (resp.isSuccessful) synced = true
                         }
@@ -113,7 +108,7 @@ class SyncWorker(
                 }
             }
 
-            if (isGasEnabled && scriptUrl.startsWith("http")) {
+            if (isGasEnabled && SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
                 try {
                     val parsedAnswersArr = JSONArray()
                     val parsedModulesArr = JSONArray()
@@ -181,11 +176,18 @@ class SyncWorker(
                         put("applicableModules", parsedModulesArr)
                         put("answers", parsedAnswersArr)
                         put("findings", findingsArr)
+                        put("capturedAt", record.capturedAt)
+                        put("gpsTime", record.gpsTime)
+                        put("latitude", record.latitude)
+                        put("longitude", record.longitude)
+                        put("accuracyMeters", record.accuracyMeters)
+                        put("entryFlag", record.entryFlag)
+                        put("incidentDate", record.incidentDate)
+                        put("lateEntryReason", record.lateEntryReason)
+                        put("prevHash", record.prevHash)
+                        put("recordHash", record.recordHash)
                     }
-                    val req = Request.Builder()
-                        .url(scriptUrl)
-                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                        .build()
+                    val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
                     okHttpClient.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) synced = true
                     }
@@ -195,7 +197,7 @@ class SyncWorker(
             }
 
             if (synced) {
-                dao.markRecordSynced(record.id)
+                dao.markRecordSynced(record.id, System.currentTimeMillis())
             }
         }
 
@@ -204,7 +206,7 @@ class SyncWorker(
         for (finding in unsyncedFindings) {
             val projId = finding.projectId.ifBlank { activeProjId }
             var photoUrl = finding.evidencePhotoUrl
-            if (finding.evidencePhotoUri.isNotBlank() && photoUrl.isBlank()) {
+            if (isFirebaseEnabled && finding.evidencePhotoUri.isNotBlank() && photoUrl.isBlank()) {
                 val uploadRes = EvidencePhotoHelper.uploadEvidenceToFirebaseStorage(
                     localFilePath = finding.evidencePhotoUri,
                     projectId = projId,
@@ -212,7 +214,86 @@ class SyncWorker(
                 )
                 if (uploadRes.isSuccess) {
                     photoUrl = uploadRes.getOrDefault("")
-                    dao.updateFindingEvidencePhoto(finding.id, finding.evidencePhotoUri, photoUrl)
+                    dao.updateFindingEvidencePhoto(
+                        id = finding.id,
+                        localUri = finding.evidencePhotoUri,
+                        remoteUrl = photoUrl,
+                        photoSha256 = finding.photoSha256
+                    )
+                }
+            }
+
+            if (isGasEnabled && SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
+                try {
+                    val base64Photo = if (finding.evidencePhotoUri.isNotBlank() && photoUrl.isBlank()) {
+                        runCatching {
+                            val file = File(finding.evidencePhotoUri.removePrefix("file://").trim())
+                            if (file.exists()) Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) else null
+                        }.getOrNull()
+                    } else null
+
+                    val payload = JSONObject().apply {
+                        put("action", "update_finding")
+                        put("findingKey", "${finding.timestamp}_${finding.ruleId}_${finding.area}")
+                        put("timestamp", finding.timestamp)
+                        put("inspectionId", finding.inspectionRecordId)
+                        put("inspectorName", finding.inspectorName)
+                        put("company", finding.company)
+                        put("area", finding.area)
+                        put("ruleId", finding.ruleId)
+                        put("category", finding.category)
+                        put("itemText", finding.itemText)
+                        put("standardRef", finding.standardRef)
+                        put("isCritical", finding.isCritical)
+                        put("picName", finding.assignedPicName)
+                        put("picEmail", finding.assignedPicEmail)
+                        put("notes", finding.notes)
+                        put("correctiveAction", finding.correctiveAction)
+                        put("status", finding.status)
+                        put("rating", finding.satisfactionRating)
+                        put("capturedAt", finding.capturedAt)
+                        put("gpsTime", finding.gpsTime)
+                        put("photoSha256", finding.photoSha256)
+                        put("prevHash", finding.prevHash)
+                        put("recordHash", finding.recordHash)
+                        put("entryFlag", finding.entryFlag)
+                        put("incidentDate", finding.incidentDate)
+                        put("lateEntryReason", finding.lateEntryReason)
+                        if (photoUrl.isNotBlank()) put("evidencePhotoUrl", photoUrl)
+                        if (!base64Photo.isNullOrBlank()) {
+                            put("image", base64Photo)
+                            put("mimeType", "image/jpeg")
+                        }
+                    }
+                    val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            var serverTs = System.currentTimeMillis()
+                            if (raw.trimStart().startsWith("{")) {
+                                val json = JSONObject(raw)
+                                serverTs = json.optLong("serverTime", serverTs).takeIf { it > 0L } ?: serverTs
+                                val uploadedUrl = json.optString("photoUrl", "").trim()
+                                val normalizedUrl = EObsRepository.extractDriveFileId(uploadedUrl)?.let {
+                                    "https://lh3.googleusercontent.com/d/$it"
+                                } ?: uploadedUrl
+                                if (normalizedUrl.isNotBlank()) {
+                                    photoUrl = normalizedUrl
+                                    dao.updateFindingEvidencePhoto(
+                                        id = finding.id,
+                                        localUri = finding.evidencePhotoUri,
+                                        remoteUrl = normalizedUrl,
+                                        photoSha256 = finding.photoSha256
+                                    )
+                                }
+                            }
+                            if (!isFirebaseEnabled) {
+                                dao.markFindingSynced(finding.id, serverTs)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("SyncWorker", "GAS finding sync failed for #${finding.id}: ${e.message}")
                 }
             }
 
@@ -256,41 +337,94 @@ class SyncWorker(
                     anyTransientFailure = true
                 }
             }
+        }
 
-            if (isGasEnabled && scriptUrl.startsWith("http")) {
+        // 2B. Flush Append-Only Audit Ledger Events
+        val unsyncedLedger = dao.getUnsyncedAuditLedgerEvents()
+        for (ev in unsyncedLedger) {
+            var ledgerSynced = false
+            var serverReceiptTs = 0L
+            if (isFirebaseEnabled) {
+                try {
+                    val docId = "seq_${ev.sequenceIndex}_${ev.recordHash.take(12)}"
+                    val doc = hashMapOf<String, Any>(
+                        "sequenceIndex" to ev.sequenceIndex,
+                        "recordId" to ev.recordId,
+                        "module" to ev.module,
+                        "eventType" to ev.eventType,
+                        "lsrRuleId" to ev.lsrRuleId,
+                        "category" to ev.category,
+                        "status" to ev.status,
+                        "actorId" to ev.actorId,
+                        "capturedAt" to ev.capturedAt,
+                        "gpsTime" to ev.gpsTime,
+                        "serverReceivedAt" to FieldValue.serverTimestamp(),
+                        "latitude" to ev.latitude,
+                        "longitude" to ev.longitude,
+                        "accuracyMeters" to ev.accuracyMeters,
+                        "photoSha256" to ev.photoSha256,
+                        "prevHash" to ev.prevHash,
+                        "recordHash" to ev.recordHash,
+                        "entryFlag" to ev.entryFlag,
+                        "incidentDate" to ev.incidentDate,
+                        "lateEntryReason" to ev.lateEntryReason,
+                        "hmacSignature" to ev.hmacSignature
+                    )
+                    db.collection("projects")
+                        .document(activeProjId)
+                        .collection("audit_ledger")
+                        .document(docId)
+                        .set(doc, SetOptions.merge())
+                        .await()
+                    ledgerSynced = true
+                    serverReceiptTs = System.currentTimeMillis()
+                } catch (e: Exception) {
+                    Log.w("SyncWorker", "Ledger Firestore sync failed seq=${ev.sequenceIndex}: ${e.message}")
+                    anyTransientFailure = true
+                }
+            }
+
+            if (isGasEnabled && SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
                 try {
                     val payload = JSONObject().apply {
-                        put("action", "update_finding")
-                        put("findingKey", "${finding.timestamp}_${finding.ruleId}_${finding.area}")
-                        put("timestamp", finding.timestamp)
-                        put("inspectionId", finding.inspectionRecordId)
-                        put("inspectorName", finding.inspectorName)
-                        put("company", finding.company)
-                        put("area", finding.area)
-                        put("ruleId", finding.ruleId)
-                        put("category", finding.category)
-                        put("itemText", finding.itemText)
-                        put("standardRef", finding.standardRef)
-                        put("isCritical", finding.isCritical)
-                        put("picName", finding.assignedPicName)
-                        put("picEmail", finding.assignedPicEmail)
-                        put("notes", finding.notes)
-                        put("correctiveAction", finding.correctiveAction)
-                        put("status", finding.status)
-                        put("rating", finding.satisfactionRating)
+                        put("action", "append_ledger")
+                        put("sequenceIndex", ev.sequenceIndex)
+                        put("recordId", ev.recordId)
+                        put("module", ev.module)
+                        put("eventType", ev.eventType)
+                        put("lsrRuleId", ev.lsrRuleId)
+                        put("category", ev.category)
+                        put("status", ev.status)
+                        put("actorId", ev.actorId)
+                        put("capturedAt", ev.capturedAt)
+                        put("gpsTime", ev.gpsTime)
+                        put("latitude", ev.latitude)
+                        put("longitude", ev.longitude)
+                        put("accuracyMeters", ev.accuracyMeters)
+                        put("photoSha256", ev.photoSha256)
+                        put("prevHash", ev.prevHash)
+                        put("recordHash", ev.recordHash)
+                        put("entryFlag", ev.entryFlag)
+                        put("incidentDate", ev.incidentDate)
+                        put("lateEntryReason", ev.lateEntryReason)
+                        put("hmacSignature", ev.hmacSignature)
                     }
-                    val req = Request.Builder()
-                        .url(scriptUrl)
-                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                        .build()
+                    val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
                     okHttpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful && !isFirebaseEnabled) {
-                            dao.markFindingSynced(finding.id)
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            ledgerSynced = true
+                            val parsedServerTime = runCatching { JSONObject(raw).optLong("serverTime", 0L) }.getOrDefault(0L)
+                            if (parsedServerTime > 0L) serverReceiptTs = parsedServerTime
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w("SyncWorker", "GAS finding sync failed for #${finding.id}: ${e.message}")
+                    Log.w("SyncWorker", "GAS ledger sync failed seq=${ev.sequenceIndex}: ${e.message}")
                 }
+            }
+
+            if (ledgerSynced) {
+                dao.markAuditLedgerSynced(ev.sequenceIndex, serverReceiptTs.takeIf { it > 0L } ?: System.currentTimeMillis())
             }
         }
 
@@ -358,9 +492,7 @@ class CacheEvictionWorker(
 ) : CoroutineWorker(appContext, params) {
 
     companion object {
-        private const val TTL_DAYS = LsrRepository.CACHE_TTL_DAYS
         private const val NOTIFICATION_TTL_DAYS = 30L
-        private const val MAX_CACHED_CLOSED_FINDINGS = 5_000
         private const val MAX_EVIDENCE_CACHE_BYTES = 50L * 1024L * 1024L // 50 MB
 
         fun isSafeToEvictFinding(
@@ -377,27 +509,23 @@ class CacheEvictionWorker(
         return try {
             val dao = AppDatabase.getDatabase(applicationContext).lsrDao()
             val now = System.currentTimeMillis()
-            val findingCutoff = now - TTL_DAYS * 86_400_000L
             val notifCutoff = now - NOTIFICATION_TTL_DAYS * 86_400_000L
 
             // 1. Purge read notifications older than 30 days
             dao.purgeOldReadNotifications(notifCutoff)
 
-            // 2. Evict ONLY synced + CLOSED findings older than TTL (never evict unsynced or active findings!)
-            val evictedCount = dao.evictExpiredClosedFindings(findingCutoff)
-            val trimmedCount = dao.trimSyncedClosedFindingsToMaxCount(MAX_CACHED_CLOSED_FINDINGS)
-
-            // 3. Trim local evidence photos above 50 MB, skipping protected unsynced/open finding photos
-            val protectedPaths = dao.getProtectedEvidencePhotoPaths().toSet()
+            // 2. Append-Only Rule: NEVER evict or delete finding_items or evidence_vault photos!
+            // Only trim legacy pre-vault cache folder while protecting all referenced photos.
+            val protectedPaths = (dao.getProtectedEvidencePhotoPaths() + dao.getProtectedVaultPhotoPaths()).toSet()
             trimEvidencePhotoCache(
-                cacheDir = java.io.File(applicationContext.filesDir, "evidence"),
+                cacheDir = File(applicationContext.filesDir, "evidence"),
                 maxBytes = MAX_EVIDENCE_CACHE_BYTES,
                 protectedPaths = protectedPaths
             )
 
             Log.d(
                 "CacheEvictionWorker",
-                "Cache eviction complete: evictedTtl=$evictedCount, trimmedCap=$trimmedCount"
+                "Append-only maintenance complete (vault & findings preserved, protected=${protectedPaths.size})"
             )
             Result.success()
         } catch (e: Exception) {

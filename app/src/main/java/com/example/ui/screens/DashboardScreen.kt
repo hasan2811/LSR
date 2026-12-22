@@ -5,6 +5,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -32,6 +33,9 @@ import com.example.data.*
 import com.example.ui.AppNavTab
 import com.example.ui.components.HseBrandBadge
 import com.example.ui.components.HseBrandLogo
+import com.example.ui.components.SleekDropdownField
+import com.example.ui.components.SleekFilterChipDropdown
+import com.example.ui.components.SleekPickerOption
 import com.example.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,6 +52,7 @@ fun DashboardScreen(
     dashboardPerspective: DashboardPerspective,
     onPerspectiveChanged: (DashboardPerspective) -> Unit,
     findings: List<FindingItem>,
+    eobsObservations: List<EObsObservationEntity> = emptyList(),
     currentUser: UserProfile?,
     activeProject: FirestoreProject? = null,
     onOpenProjectDialog: () -> Unit = {},
@@ -61,6 +66,7 @@ fun DashboardScreen(
     onStartClicked: () -> Unit,
     onResetDraftClicked: () -> Unit,
     onNavigateToTab: (AppNavTab) -> Unit,
+    availableLocations: List<String> = emptyList(),
     isCloudSyncing: Boolean = false,
     lastCloudSyncAt: Long = 0L,
     onSyncNow: () -> Unit = {},
@@ -74,34 +80,86 @@ fun DashboardScreen(
     }
     val hasActiveDraft = answeredCount > 0
 
+    val isId = language == AppLanguage.ID
+    var dashModuleFilter by remember { mutableStateOf("ALL") } // ALL, EOBS, LSR
+    var dashStatusFilter by remember { mutableStateOf("ALL") } // ALL, OPEN, CLOSED
+    var dashAreaFilter by remember { mutableStateOf("ALL") }
+
+    val availableDashAreas = remember(findings, eobsObservations, availableLocations, activeProject) {
+        listOf("ALL") + (
+            availableLocations +
+                activeProject?.customLocations.orEmpty() +
+                findings.map { it.area } +
+                eobsObservations.map { it.location }
+            )
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sorted()
+    }
+
     val userEmail = currentUser?.email ?: ""
-    val scopedFindings = remember(findings, dashboardPerspective, userEmail, inspectorName) {
-        when (dashboardPerspective) {
-            DashboardPerspective.ALL -> findings
-            DashboardPerspective.PIC_TASKS -> findings.filter { f ->
-                !f.status.equals("CLOSED", ignoreCase = true) && (
-                    (userEmail.isNotBlank() && f.assignedPicEmail.equals(userEmail, ignoreCase = true)) ||
-                    (inspectorName.isNotBlank() && f.assignedPicName.equals(inspectorName, ignoreCase = true))
+    val scopedFindings = remember(findings, dashboardPerspective, userEmail, inspectorName, dashModuleFilter, dashStatusFilter, dashAreaFilter) {
+        if (dashModuleFilter == "EOBS") emptyList() else findings.filter { f ->
+            val matchPersp = when (dashboardPerspective) {
+                DashboardPerspective.ALL -> true
+                DashboardPerspective.PIC_TASKS -> !f.status.equals("CLOSED", true) && (
+                    (userEmail.isNotBlank() && f.assignedPicEmail.equals(userEmail, true)) ||
+                    (inspectorName.isNotBlank() && f.assignedPicName.equals(inspectorName, true))
                 )
+                DashboardPerspective.INSPECTOR_VERIFY -> f.status.equals("ACTION_SUBMITTED", true) ||
+                    f.status.equals("IN_REVIEW", true)
+                DashboardPerspective.HIGH_RISK -> !f.status.equals("CLOSED", true) && (f.isCritical || f.isOverdue())
             }
-            DashboardPerspective.INSPECTOR_VERIFY -> findings.filter { f ->
-                f.status.equals("ACTION_SUBMITTED", ignoreCase = true) ||
-                    f.status.equals("IN_REVIEW", ignoreCase = true)
+            val matchStatus = when (dashStatusFilter) {
+                "OPEN" -> !f.status.equals("CLOSED", true)
+                "CLOSED" -> f.status.equals("CLOSED", true)
+                else -> true
             }
-            DashboardPerspective.HIGH_RISK -> findings.filter { f ->
-                !f.status.equals("CLOSED", ignoreCase = true) && (f.isCritical || f.isOverdue())
-            }
+            val matchArea = dashAreaFilter == "ALL" || f.area.equals(dashAreaFilter, true)
+            matchPersp && matchStatus && matchArea
         }
     }
 
-    val openFindingsCount = remember(scopedFindings) {
-        scopedFindings.count { !it.status.equals("CLOSED", ignoreCase = true) }
+    val scopedEObs = remember(eobsObservations, dashboardPerspective, inspectorName, dashModuleFilter, dashStatusFilter, dashAreaFilter) {
+        if (dashModuleFilter == "LSR") emptyList() else eobsObservations.filter { o ->
+            val matchPersp = when (dashboardPerspective) {
+                DashboardPerspective.ALL -> true
+                DashboardPerspective.PIC_TASKS -> !o.status.equals("Closed", true) &&
+                    inspectorName.isNotBlank() && o.assignedTo.contains(inspectorName, true)
+                DashboardPerspective.INSPECTOR_VERIFY -> o.status.equals("In Progress", true)
+                DashboardPerspective.HIGH_RISK -> !o.status.equals("Closed", true) && (
+                    o.isOverdue || o.findingSeverity.contains("Serious", true) || o.findingSeverity.contains("Major", true)
+                )
+            }
+            val matchStatus = when (dashStatusFilter) {
+                "OPEN" -> !o.status.equals("Closed", true)
+                "CLOSED" -> o.status.equals("Closed", true)
+                else -> true
+            }
+            val matchArea = dashAreaFilter == "ALL" || o.location.equals(dashAreaFilter, true)
+            matchPersp && matchStatus && matchArea
+        }
     }
-    val criticalRiskCount = remember(scopedFindings) {
-        scopedFindings.count { (it.isCritical || it.isOverdue()) && !it.status.equals("CLOSED", ignoreCase = true) }
+
+    val openFindingsCount = remember(scopedFindings, scopedEObs) {
+        scopedFindings.count { !it.status.equals("CLOSED", ignoreCase = true) } +
+            scopedEObs.count { !it.status.equals("Closed", ignoreCase = true) }
     }
-    val overdueCount = remember(findings) {
-        findings.count { it.isOverdue() }
+    val closedTotalCount = remember(scopedFindings, scopedEObs) {
+        scopedFindings.count { it.status.equals("CLOSED", ignoreCase = true) } +
+            scopedEObs.count { it.status.equals("Closed", ignoreCase = true) }
+    }
+    val totalIssueRecords = scopedFindings.size + scopedEObs.size
+    val closeOutRatePercent = remember(totalIssueRecords, closedTotalCount) {
+        if (totalIssueRecords > 0) (closedTotalCount * 100) / totalIssueRecords else 100
+    }
+    val criticalRiskCount = remember(scopedFindings, scopedEObs) {
+        scopedFindings.count { (it.isCritical || it.isOverdue()) && !it.status.equals("CLOSED", ignoreCase = true) } +
+            scopedEObs.count { (it.isOverdue || it.findingSeverity.contains("Serious", true)) && !it.status.equals("Closed", true) }
+    }
+    val overdueCount = remember(findings, eobsObservations) {
+        findings.count { it.isOverdue() } + eobsObservations.count { it.isOverdue && !it.status.equals("Closed", true) }
     }
     val avgScore = if (dashboardMetrics.totalAudits > 0) dashboardMetrics.avgScore else 100
     val totalAuditsCount = if (dashboardMetrics.totalAudits > 0) dashboardMetrics.totalAudits else historyRecords.size
@@ -146,75 +204,6 @@ fun DashboardScreen(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // App Top Bar / Header (Clean, zero overlap)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                HseBrandLogo(size = 40.dp)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = AppStrings.get("app_title", language),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = AppStrings.get("app_subtitle", language),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Single Compact Account Pill (Opens Profile Settings or Auth Dialog)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (currentUser != null) SafetyTeal.copy(alpha = 0.12f) else SafetyBlue.copy(alpha = 0.12f),
-                border = BorderStroke(
-                    1.dp,
-                    if (currentUser != null) SafetyTeal.copy(alpha = 0.35f) else SafetyBlue.copy(alpha = 0.3f)
-                ),
-                modifier = Modifier
-                    .widthIn(max = 136.dp)
-                    .clickable {
-                        if (currentUser != null) onOpenProfileSettings() else onOpenAuthDialog()
-                    }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                ) {
-                    Icon(
-                        imageVector = if (currentUser != null) Icons.Default.AccountCircle else Icons.Default.Login,
-                        contentDescription = "Account",
-                        tint = if (currentUser != null) SafetyTeal else SafetyBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = currentUser?.displayName?.ifBlank { currentUser.email.substringBefore("@") }
-                            ?: if (language == AppLanguage.ID) "Masuk" else "Sign In",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (currentUser != null) SafetyTeal else SafetyBlue,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
         // Live System Beacon & Instant Sync Pill
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -460,93 +449,206 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { onNavigateToTab(AppNavTab.FINDINGS) },
+                            onClick = { onNavigateToTab(AppNavTab.FEED) },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (openFindingsCount > 0) DangerRed.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
-                                contentColor = if (openFindingsCount > 0) Color(0xFFFF8A80) else Color.White
+                                containerColor = BrandEmerald.copy(alpha = 0.28f),
+                                contentColor = BrandEmeraldLight
                             ),
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.DynamicFeed, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${AppStrings.get("tab_findings", language)} ($openFindingsCount)",
+                                text = "Activity ($openFindingsCount)",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
 
                         FilledTonalButton(
-                            onClick = { onNavigateToTab(AppNavTab.FEED) },
+                            onClick = { onNavigateToTab(AppNavTab.TRACKER) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color.White.copy(alpha = 0.14f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = AppStrings.get("nav_tracker", language),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = { onNavigateToTab(AppNavTab.LSR_RECAP) },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = Color.White.copy(alpha = 0.12f),
                                 contentColor = Color.White
                             ),
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${AppStrings.get("tab_feed", language)} ($totalAuditsCount)",
+                                text = "Recap ($totalAuditsCount)",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
+                    }
+
+                    FilledTonalButton(
+                        onClick = { onNavigateToTab(AppNavTab.INTEGRITY) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = BrandEmerald.copy(alpha = 0.18f),
+                            contentColor = BrandEmeraldLight
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = AppStrings.get("verify_integrity_btn", language),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
 
-        // Role-Based Perspective Switcher
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(DashboardPerspective.entries) { perspective ->
-                val isSelected = perspective == dashboardPerspective
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onPerspectiveChanged(perspective) },
-                    label = {
-                        Text(
-                            text = if (language == AppLanguage.ID) perspective.titleId else perspective.titleEn,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        )
+        // Visible Filter Buttons Row (Module, Status, Area) + Perspective Chips
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    "ALL" to (if (isId) "Semua Modul" else "All Modules"),
+                    "EOBS" to "e.Obs",
+                    "LSR" to "LSR"
+                ).forEach { (key, label) ->
+                    val active = dashModuleFilter == key
+                    Button(
+                        onClick = { dashModuleFilter = key },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (active) BrandEmerald else MaterialTheme.colorScheme.surface,
+                            contentColor = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = if (active) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        dashStatusFilter = when (dashStatusFilter) {
+                            "ALL" -> "OPEN"
+                            "OPEN" -> "CLOSED"
+                            else -> "ALL"
+                        }
                     },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = SafetyBlue.copy(alpha = 0.16f),
-                        selectedLabelColor = SafetyBlue
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (dashStatusFilter != "ALL") SafetyBlue else MaterialTheme.colorScheme.surface,
+                        contentColor = if (dashStatusFilter != "ALL") Color.White else MaterialTheme.colorScheme.onSurface
                     ),
-                    shape = RoundedCornerShape(10.dp)
+                    border = if (dashStatusFilter != "ALL") null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(
+                        text = when (dashStatusFilter) {
+                            "OPEN" -> "Status: Open"
+                            "CLOSED" -> "Status: Closed"
+                            else -> if (isId) "Status: Semua" else "Status: All"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                SleekFilterChipDropdown(
+                    label = if (isId) "Area: Semua" else "Area: All",
+                    selectedValue = dashAreaFilter,
+                    allValue = "ALL",
+                    allDisplayLabel = if (isId) "Semua Area" else "All Areas",
+                    options = availableDashAreas,
+                    onSelect = { dashAreaFilter = it },
+                    accentColor = SafetyTeal,
+                    leadingIcon = Icons.Default.LocationOn,
+                    searchPlaceholder = if (isId) "Cari area / lokasi..." else "Search area / location..."
                 )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(DashboardPerspective.entries) { perspective ->
+                    val isSelected = perspective == dashboardPerspective
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onPerspectiveChanged(perspective) },
+                        label = {
+                            Text(
+                                text = if (language == AppLanguage.ID) perspective.titleId else perspective.titleEn,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SafetyBlue.copy(alpha = 0.16f),
+                            selectedLabelColor = SafetyBlue
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                }
             }
         }
 
-        // 4 KPI Summary Cards
+        // 4 KPI Summary Cards (Unified e.Obs + LSR + Audits)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DashboardKpiCard(
-                title = AppStrings.get("kpi_total_audits", language),
-                value = "$totalAuditsCount",
+                title = if (isId) "Total Isu & Obs" else "Total Issues & Obs",
+                value = "$totalIssueRecords",
                 icon = Icons.Default.Assessment,
-                color = SafetyBlue,
+                color = BrandEmerald,
                 onClick = { onNavigateToTab(AppNavTab.FEED) },
                 modifier = Modifier.weight(1f)
             )
 
             DashboardKpiCard(
-                title = AppStrings.get("kpi_avg_score", language),
-                value = if (totalAuditsCount > 0) "$avgScore%" else "100%",
+                title = if (isId) "Close-Out Rate" else "Close-Out Rate",
+                value = "$closeOutRatePercent%",
                 icon = Icons.Default.VerifiedUser,
-                color = if (avgScore >= 90) SafetyTeal else AmberGold,
-                onClick = { onNavigateToTab(AppNavTab.FEED) },
+                color = if (closeOutRatePercent >= 80) BrandEmerald else AmberGold,
+                onClick = { onNavigateToTab(AppNavTab.TRACKER) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -560,16 +662,16 @@ fun DashboardScreen(
                 value = "$openFindingsCount",
                 icon = Icons.Default.Warning,
                 color = if (openFindingsCount > 0) DangerRed else SafetyTeal,
-                onClick = { onNavigateToTab(AppNavTab.FINDINGS) },
+                onClick = { onNavigateToTab(AppNavTab.FEED) },
                 modifier = Modifier.weight(1f)
             )
 
             DashboardKpiCard(
-                title = if (overdueCount > 0) AppStrings.get("sla_overdue", language) else AppStrings.get("kpi_critical_alerts", language),
-                value = if (overdueCount > 0) "$overdueCount" else "$criticalRiskCount",
+                title = if (overdueCount > 0) AppStrings.get("sla_overdue", language) else AppStrings.get("kpi_avg_score", language),
+                value = if (overdueCount > 0) "$overdueCount" else (if (totalAuditsCount > 0) "$avgScore%" else "100%"),
                 icon = Icons.Default.Shield,
-                color = if (overdueCount > 0 || criticalRiskCount > 0) CriticalOrange else SafetyTeal,
-                onClick = { onNavigateToTab(AppNavTab.FINDINGS) },
+                color = if (overdueCount > 0 || criticalRiskCount > 0) CriticalOrange else SafetyBlue,
+                onClick = { onNavigateToTab(AppNavTab.LSR_RECAP) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -721,18 +823,35 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
+                val areaLocationOptions = remember(availableLocations, activeProject, findings, eobsObservations) {
+                    (
+                        availableLocations +
+                            activeProject?.customLocations.orEmpty() +
+                            findings.map { it.area } +
+                            eobsObservations.map { it.location }
+                        )
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                        .sorted()
+                        .map { SleekPickerOption(value = it, label = it) }
+                }
+
+                SleekDropdownField(
+                    label = AppStrings.get("area_label", language),
                     value = inputArea,
+                    options = areaLocationOptions,
                     onValueChange = {
                         inputArea = it
                         onInspectorDetailsChanged(inputName, it)
                     },
-                    label = { Text(AppStrings.get("area_label", language)) },
-                    placeholder = { Text(AppStrings.get("area_placeholder", language)) },
-                    leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = SafetyBlue) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = AppStrings.get("area_placeholder", language),
+                    leadingIcon = Icons.Default.LocationOn,
+                    accentColor = SafetyBlue,
+                    allowCustomInput = true,
+                    customInputLabel = if (isId) "Ketik area / lokasi lain" else "Type custom area / location",
+                    searchPlaceholder = if (isId) "Cari lokasi inspeksi..." else "Search inspection location...",
+                    emptyMessage = if (isId) "Belum ada daftar lokasi — ketik manual di bawah." else "No locations yet — enter manually below."
                 )
 
                 // Dynamic LSR Module Scope Selector for Location

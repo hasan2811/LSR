@@ -4,16 +4,27 @@ import com.example.data.ActivityFilterCriteria
 import com.example.data.AppLanguage
 import com.example.data.AppStrings
 import com.example.data.AppThemeMode
+import com.example.data.AuditLedgerEvent
+import com.example.data.BackendTier
 import com.example.data.CacheEvictionWorker
 import com.example.data.DashboardPerspective
 import com.example.data.DateRangeFilter
 import com.example.data.FindingItem
 import com.example.data.GoogleAppsScriptSnippet
 import com.example.data.LsrRepository
+import com.example.data.OnboardingUserDraft
+import com.example.data.OnboardingValidationError
+import com.example.data.ProjectSetupConfig
 import com.example.data.ReportExporter
+import com.example.security.AntiTamperCrypto
+import com.example.security.IntegrityStatus
+import com.example.security.SecurityNetworkClient
+import com.example.security.SecurityVault
+import com.example.security.TamperReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -149,7 +160,6 @@ class ScaleFeaturesUnitTest {
             "sla_overdue",
             "sla_remaining",
             "photo_evidence_title",
-            "photo_pick_gallery",
             "photo_take_camera",
             "perspective_label",
             "no_records_title",
@@ -229,7 +239,19 @@ class ScaleFeaturesUnitTest {
         assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("validateRequestToken"))
         assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("APP_API_TOKEN"))
         assertFalse(GoogleAppsScriptSnippet.CODE_GS.contains("setCellByHeader(sheet, headerMap, r, \"password\""))
-        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("version: \"3.2\""))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("version: \"4.0\""))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("Audit_Ledger"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("append_ledger"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("APPEND_ONLY_VIOLATION"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("Observations"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("Master_Settings"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("saveEvidencePhotoToDrive"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("https://lh3.googleusercontent.com/d/"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("eObs_Photos"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("LSR_Photos"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("newObservationReport"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("updateObservationReport"))
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("loginEObsInSheet"))
     }
 
     @Test
@@ -430,5 +452,595 @@ class ScaleFeaturesUnitTest {
         assertFalse(CacheEvictionWorker.isSafeToEvictFinding(isSynced = true, status = "ACTION_SUBMITTED", cachedAt = oldTime, cutoffTimestamp = cutoff))
         assertFalse(CacheEvictionWorker.isSafeToEvictFinding(isSynced = true, status = "REOPENED", cachedAt = oldTime, cutoffTimestamp = cutoff))
         assertFalse(CacheEvictionWorker.isSafeToEvictFinding(isSynced = true, status = "CLOSED", cachedAt = freshTime, cutoffTimestamp = cutoff))
+    }
+
+    @Test
+    fun eobsTrackerStats_computesCloseOutPlusOpenEquals100AndExcludesPositive() {
+        val sample = listOf(
+            com.example.data.EObsObservationEntity(
+                tenantKey = "cf:demo",
+                observationId = "OBS-01",
+                generalContractor = "PT Alpha",
+                location = "Rig 1",
+                typeOfFinding = "Positive Observation",
+                findingSeverity = "Positive Observation",
+                status = "Closed"
+            ),
+            com.example.data.EObsObservationEntity(
+                tenantKey = "cf:demo",
+                observationId = "OBS-02",
+                generalContractor = "PT Alpha",
+                location = "Rig 1",
+                typeOfFinding = "Unsafe Act",
+                findingSeverity = "Major",
+                status = "Closed"
+            ),
+            com.example.data.EObsObservationEntity(
+                tenantKey = "cf:demo",
+                observationId = "OBS-03",
+                generalContractor = "PT Beta",
+                location = "Rig 2",
+                typeOfFinding = "Unsafe Condition",
+                findingSeverity = "Serious",
+                status = "Open",
+                isOverdue = true
+            ),
+            com.example.data.EObsObservationEntity(
+                tenantKey = "cf:demo",
+                observationId = "OBS-04",
+                generalContractor = "PT Beta",
+                location = "Rig 2",
+                typeOfFinding = "Near Miss",
+                findingSeverity = "Minor",
+                status = "In Progress"
+            )
+        )
+
+        val stats = com.example.data.EObsTrackerStats.computeTrackerStats(sample)
+        assertEquals(4, stats.totalRecords)
+        assertEquals(1, stats.positiveCount)
+        assertEquals(3, stats.totalNegative)
+        assertEquals(1, stats.closedCount)
+        assertEquals(2, stats.openCount)
+        assertEquals(1, stats.inProgressCount)
+        assertEquals(1, stats.overdueCount)
+        assertEquals(33, stats.closeOutRate)
+        assertEquals(67, stats.openRate)
+        assertEquals(100, stats.closeOutRate + stats.openRate)
+    }
+
+    @Test
+    fun eobsCompanyMatcher_matchesContractorNamesReliably() {
+        assertTrue(com.example.data.EObsTrackerStats.isSameCompany("PT. Zakum Offshore", "Zakum Offshore"))
+        assertTrue(com.example.data.EObsTrackerStats.isSameCompany("PT Zakum", "pt zakum"))
+        assertFalse(com.example.data.EObsTrackerStats.isSameCompany("PT Alpha", "PT Beta"))
+        assertFalse(com.example.data.EObsTrackerStats.isSameCompany("", "PT Alpha"))
+    }
+
+    @Test
+    fun eobsGatewayConfig_andImageUrlResolution_supportCloudflareAndOwnGas() {
+        val cfConfig = com.example.data.EObsGatewayConfig(
+            mode = com.example.data.EObsGatewayMode.CLOUDFLARE_SAAS,
+            cloudflareUrl = "https://app.hsse.tech/",
+            clientId = "zakum"
+        )
+        assertTrue(cfConfig.isConfiguredForLogin())
+        assertEquals("cf:zakum", cfConfig.tenantKey())
+        assertEquals(
+            "https://app.hsse.tech/api/img?id=1AbCdEfGhIjKlMnOpQrStUv",
+            com.example.data.EObsRepository.resolveImageUrl(
+                cfConfig,
+                "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view"
+            )
+        )
+
+        val gasConfig = com.example.data.EObsGatewayConfig(
+            mode = com.example.data.EObsGatewayMode.OWN_GAS,
+            ownGasUrl = "https://script.google.com/macros/s/AKfycb123/exec"
+        )
+        assertTrue(gasConfig.isConfiguredForLogin())
+        assertTrue(gasConfig.tenantKey().startsWith("gas:"))
+        assertEquals(
+            "https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUv",
+            com.example.data.EObsRepository.resolveImageUrl(
+                gasConfig,
+                "/api/img?id=1AbCdEfGhIjKlMnOpQrStUv"
+            )
+        )
+    }
+
+    @Test
+    fun localization_eobsKeysResolveInBothLanguages() {
+        val keys = listOf(
+            "tab_eobs",
+            "eobs_title",
+            "eobs_subtitle",
+            "eobs_gateway_title",
+            "eobs_gateway_cf",
+            "eobs_gateway_gas",
+            "eobs_gateway_cf_desc",
+            "eobs_gateway_gas_desc",
+            "eobs_cf_url_label",
+            "eobs_client_id_label",
+            "eobs_gas_url_label",
+            "eobs_tracker_gas_url_label",
+            "eobs_groq_key_label",
+            "eobs_save_gateway_btn",
+            "eobs_login_title",
+            "eobs_username_label",
+            "eobs_code_label",
+            "eobs_login_btn",
+            "eobs_logout_btn",
+            "eobs_tab_feed",
+            "eobs_tab_new",
+            "eobs_tab_tracker",
+            "eobs_ai_assist_btn",
+            "eobs_ai_assisting",
+            "eobs_submit_btn",
+            "eobs_take_action_btn",
+            "eobs_confirm_rate_btn",
+            "eobs_reopen_btn",
+            "eobs_reminder_btn",
+            "eobs_empty_feed_title",
+            "eobs_empty_feed_desc",
+            "eobs_closeout_rate",
+            "eobs_open_rate"
+        )
+        keys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID string for $key", key, idVal)
+            assertNotEquals("Missing EN string for $key", key, enVal)
+            assertTrue("Empty ID string for $key", idVal.isNotBlank())
+            assertTrue("Empty EN string for $key", enVal.isNotBlank())
+        }
+    }
+
+    @Test
+    fun hsseSplashMeta_exposesBrandCopyright2025AndVersion1_1() {
+        assertEquals("HSSE.Tech", com.example.ui.screens.HsseSplashMeta.BRAND_NAME)
+        assertEquals("© 2025 HSSE.Tech", com.example.ui.screens.HsseSplashMeta.COPYRIGHT)
+        assertEquals("Version 1.1", com.example.ui.screens.HsseSplashMeta.VERSION_LABEL)
+    }
+
+    @Test
+    fun contextFormResolution_supportsBothLsrAndEobsModules() {
+        assertEquals(
+            com.example.ui.FeedModule.LSR,
+            com.example.ui.LsrViewModel.resolveContextFormModule(com.example.ui.FeedModule.LSR)
+        )
+        assertEquals(
+            com.example.ui.FeedModule.EOBS,
+            com.example.ui.LsrViewModel.resolveContextFormModule(com.example.ui.FeedModule.EOBS)
+        )
+    }
+
+    @Test
+    fun localization_unifiedShellKeysResolveInBothLanguages() {
+        val keys = listOf(
+            "header_brand",
+            "feed_mode_lsr",
+            "feed_mode_eobs",
+            "form_lsr_btn",
+            "form_eobs_btn",
+            "my_pic_tasks",
+            "demo_login_title",
+            "demo_login_subtitle",
+            "sidebar_modules",
+            "sidebar_settings",
+            "sidebar_support",
+            "nav_lsr_recap",
+            "nav_tracker",
+            "profile_menu_profile",
+            "profile_menu_settings",
+            "profile_menu_support",
+            "profile_menu_logout",
+            "support_feedback_title",
+            "support_feedback_hint",
+            "support_wa_btn"
+        )
+        keys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID string for $key", key, idVal)
+            assertNotEquals("Missing EN string for $key", key, enVal)
+            assertTrue("Empty ID string for $key", idVal.isNotBlank())
+            assertTrue("Empty EN string for $key", enVal.isNotBlank())
+        }
+    }
+
+    @Test
+    fun localization_antiTamperKeysResolveInBothLanguages() {
+        val keys = listOf(
+            "verify_integrity_title",
+            "verify_integrity_btn",
+            "integrity_status_verified",
+            "integrity_status_tampered",
+            "integrity_status_empty",
+            "late_entry_toggle",
+            "late_entry_incident_date",
+            "late_entry_reason",
+            "captured_at_locked",
+            "gps_time_locked",
+            "server_receipt_label",
+            "photo_sha256_label",
+            "record_hash_label",
+            "prev_hash_label",
+            "camera_vault_btn",
+            "camera_vault_only_note",
+            "append_only_badge"
+        )
+        keys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID string for $key", key, idVal)
+            assertNotEquals("Missing EN string for $key", key, enVal)
+            assertTrue("Empty ID string for $key", idVal.isNotBlank())
+            assertTrue("Empty EN string for $key", enVal.isNotBlank())
+        }
+    }
+
+    @Test
+    fun antiTamperCrypto_eObsAndLsrChainVerifyAndDetectTamper() {
+        val t1 = 1_750_000_000_000L
+        val photoHash1 = AntiTamperCrypto.sha256Hex("jpeg-bytes-1")
+        val ev1Base = AuditLedgerEvent(
+            sequenceIndex = 1L,
+            recordId = "OBS-1001",
+            module = "EOBS",
+            eventType = "EOBS_CREATE",
+            category = "Unsafe Condition",
+            status = "Open",
+            actorId = "Budi",
+            capturedAt = t1,
+            gpsTime = t1 + 500L,
+            serverReceivedAt = t1 + 2_000L,
+            latitude = -6.2088,
+            longitude = 106.8456,
+            accuracyMeters = 4.5f,
+            photoSha256 = photoHash1,
+            prevHash = AntiTamperCrypto.GENESIS_HASH,
+            recordHash = "",
+            entryFlag = "LATE_ENTRY",
+            incidentDate = "2025-06-15 10:00",
+            lateEntryReason = "Offshore blind spot"
+        )
+        val ev1 = ev1Base.copy(recordHash = AntiTamperCrypto.computeRecordHashForEvent(ev1Base))
+
+        val t2 = t1 + 60_000L
+        val ev2Base = AuditLedgerEvent(
+            sequenceIndex = 2L,
+            recordId = "LSR-2001",
+            module = "LSR",
+            eventType = "LSR_AUDIT_NON_COMPLIANT",
+            lsrRuleId = "WAH-01",
+            category = "Working at Height",
+            status = "OPEN",
+            actorId = "Rully",
+            capturedAt = t2,
+            gpsTime = t2,
+            serverReceivedAt = t2 + 1_000L,
+            latitude = -6.2090,
+            longitude = 106.8460,
+            accuracyMeters = 3.0f,
+            photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+            prevHash = ev1.recordHash,
+            recordHash = ""
+        )
+        val ev2 = ev2Base.copy(recordHash = AntiTamperCrypto.computeRecordHashForEvent(ev2Base))
+
+        val validReport = AntiTamperCrypto.verifyLedgerChain(
+            events = listOf(ev1, ev2),
+            localPhotoHashResolver = { e -> if (e.recordId == "OBS-1001") photoHash1 else null }
+        )
+        assertEquals(IntegrityStatus.VERIFIED_AUDITABLE, validReport.status)
+        assertEquals(2, validReport.verifiedRows)
+        assertEquals(0, validReport.tamperedRows)
+        assertEquals(t1, ev1.capturedAt)
+        assertEquals("LATE_ENTRY", ev1.entryFlag)
+
+        // Tamper 1 character in category -> HASH_MISMATCH
+        val tamperedCategory = validReport.let {
+            AntiTamperCrypto.verifyLedgerChain(
+                events = listOf(ev1.copy(category = "Unsafe Act"), ev2),
+                localPhotoHashResolver = { photoHash1 }
+            )
+        }
+        assertEquals(IntegrityStatus.TAMPERED, tamperedCategory.status)
+        assertTrue(tamperedCategory.results[0].failureReasons.contains(TamperReason.HASH_MISMATCH))
+
+        // Tamper photo bytes -> PHOTO_HASH_MISMATCH
+        val tamperedPhoto = AntiTamperCrypto.verifyLedgerChain(
+            events = listOf(ev1, ev2),
+            localPhotoHashResolver = { e -> if (e.recordId == "OBS-1001") AntiTamperCrypto.sha256Hex("tampered") else null }
+        )
+        assertEquals(IntegrityStatus.TAMPERED, tamperedPhoto.status)
+        assertTrue(tamperedPhoto.results[0].failureReasons.contains(TamperReason.PHOTO_HASH_MISMATCH))
+
+        // Missing row / broken prevHash -> CHAIN_BROKEN
+        val brokenChain = AntiTamperCrypto.verifyLedgerChain(events = listOf(ev2))
+        assertEquals(IntegrityStatus.TAMPERED, brokenChain.status)
+        assertTrue(brokenChain.results[0].failureReasons.contains(TamperReason.CHAIN_BROKEN))
+
+        // Clock drift > 5 minutes -> CLOCK_ANOMALY_GPS_DRIFT
+        val clockDriftBase = ev1Base.copy(gpsTime = t1 + 10L * 60_000L)
+        val clockDrift = clockDriftBase.copy(recordHash = AntiTamperCrypto.computeRecordHashForEvent(clockDriftBase))
+        val driftReport = AntiTamperCrypto.verifyLedgerChain(
+            events = listOf(clockDrift),
+            localPhotoHashResolver = { photoHash1 }
+        )
+        assertEquals(IntegrityStatus.TAMPERED, driftReport.status)
+        assertTrue(driftReport.results[0].failureReasons.contains(TamperReason.CLOCK_ANOMALY_GPS_DRIFT))
+    }
+
+    @Test
+    fun securityVault_aes256GcmRoundTripEncryptsAndDecrypts() {
+        val rawKey = ByteArray(32) { i -> (i + 7).toByte() }
+        val secret = "{\"token\":\"jwt_abc123\",\"groq\":\"gsk_secret\"}"
+        val cipher = SecurityVault.encryptWithRawKeyForTest(rawKey, secret)
+        assertTrue(cipher.startsWith("ENC_GCM_V1:"))
+        assertFalse(cipher.contains("jwt_abc123"))
+        assertEquals(secret, SecurityVault.decryptWithRawKeyForTest(rawKey, cipher))
+    }
+
+    @Test
+    fun securityNetworkClient_enforcesHttpsAndSignsRequestsDeterministically() {
+        assertTrue(SecurityNetworkClient.isValidHttpsUrl("https://app.hsse.tech/api"))
+        assertFalse(SecurityNetworkClient.isValidHttpsUrl("http://app.hsse.tech/api"))
+        assertThrows(IllegalArgumentException::class.java) {
+            SecurityNetworkClient.requireHttpsUrl("http://insecure.example.com/exec")
+        }
+
+        val sig1 = SecurityNetworkClient.computeRequestSignature("{\"a\":1}", 1_750_000_000_000L, "secret-k")
+        val sig2 = SecurityNetworkClient.computeRequestSignature("{\"a\":1}", 1_750_000_000_000L, "secret-k")
+        val sigDiff = SecurityNetworkClient.computeRequestSignature("{\"a\":2}", 1_750_000_000_000L, "secret-k")
+        assertEquals(64, sig1.length)
+        assertEquals(sig1, sig2)
+        assertNotEquals(sig1, sigDiff)
+    }
+
+    @Test
+    fun onboarding_generateProjectCodeAndValidationEnforcesHttpsAndNames() {
+        assertEquals("ORB-7K2M", ProjectSetupConfig.generateProjectCode("Offshore Rig Bravo", "7K2M"))
+        assertEquals("ZAKU-A1B2", ProjectSetupConfig.generateProjectCode("Zakum", "a1b2"))
+
+        val invalidName = ProjectSetupConfig(
+            projectName = "A",
+            projectCode = "AA-1234",
+            backendTier = BackendTier.STARTER_GAS
+        )
+        assertEquals(OnboardingValidationError.PROJECT_NAME_REQUIRED, ProjectSetupConfig.validateCreateConfig(invalidName))
+
+        val invalidHttpGas = ProjectSetupConfig(
+            projectName = "Rig Bravo",
+            projectCode = "RB-1234",
+            backendTier = BackendTier.STARTER_GAS,
+            gatewayUrl = "http://script.google.com/exec"
+        )
+        assertEquals(OnboardingValidationError.INVALID_HTTPS_URL, ProjectSetupConfig.validateCreateConfig(invalidHttpGas))
+
+        val validOptionalGas = invalidHttpGas.copy(gatewayUrl = "")
+        assertEquals(null, ProjectSetupConfig.validateCreateConfig(validOptionalGas))
+
+        val validCloudflare = ProjectSetupConfig(
+            projectName = "Rig Bravo",
+            projectCode = "RB-1234",
+            backendTier = BackendTier.GROWTH_CLOUDFLARE,
+            gatewayUrl = "https://app.hsse.tech",
+            clientId = "rig-bravo"
+        )
+        assertEquals(null, ProjectSetupConfig.validateCreateConfig(validCloudflare))
+
+        assertEquals(
+            OnboardingValidationError.HTTPS_URL_REQUIRED,
+            ProjectSetupConfig.validateJoinConfig("RB-1234", BackendTier.STARTER_GAS, "", "")
+        )
+        assertEquals(
+            OnboardingValidationError.INVALID_HTTPS_URL,
+            ProjectSetupConfig.validateJoinConfig("RB-1234", BackendTier.GROWTH_CLOUDFLARE, "http://insecure.hsse.tech", "rig-bravo")
+        )
+        assertEquals(
+            null,
+            ProjectSetupConfig.validateJoinConfig("RB-1234", BackendTier.ENTERPRISE_FIREBASE, "", "")
+        )
+    }
+
+    @Test
+    fun onboarding_normalizationDeduplicatesLocationsCompaniesAndUsers() {
+        val cfg = ProjectSetupConfig(
+            projectName = "Offshore North",
+            projectCode = "ON-1001",
+            locations = listOf(" Main Gate ", "main gate", "Platform 04", " "),
+            companies = listOf("PT Zakum", "pt zakum", "HSSE Tech"),
+            users = listOf(
+                OnboardingUserDraft("Rully", "rully@hsse.tech", "Lead HSE Inspector", "HSSE Tech"),
+                OnboardingUserDraft("Rully Duplicate", "RULLY@hsse.tech", "Field PIC", "HSSE Tech"),
+                OnboardingUserDraft("   ", "blank@hsse.tech")
+            )
+        )
+        assertEquals(listOf("Main Gate", "Platform 04"), cfg.normalizedLocations())
+        assertEquals(listOf("PT Zakum", "HSSE Tech"), cfg.normalizedCompanies())
+        assertEquals(1, cfg.normalizedUsers().size)
+        assertEquals("Rully", cfg.normalizedUsers().first().name)
+    }
+
+    @Test
+    fun onboarding_localizationParityHasAllGetStartedKeysInIdAndEn() {
+        val gsKeys = listOf(
+            "gs_badge", "gs_welcome_title", "gs_welcome_subtitle",
+            "gs_create_title", "gs_create_desc", "gs_join_title", "gs_join_desc",
+            "gs_tier_road_title", "gs_tier_starter_short", "gs_tier_growth_short", "gs_tier_enterprise_short",
+            "gs_skip_to_login", "gs_back_to_login", "gs_step_1_title", "gs_step_1_desc",
+            "gs_step_2_title", "gs_step_2_desc", "gs_step_3_title", "gs_step_3_desc",
+            "gs_project_name_label", "gs_project_name_hint", "gs_project_code_label", "gs_project_code_hint",
+            "gs_code_copied", "gs_backend_tier_label",
+            "gs_tier_starter_title", "gs_tier_starter_badge", "gs_tier_starter_desc",
+            "gs_tier_growth_title", "gs_tier_growth_badge", "gs_tier_growth_desc",
+            "gs_tier_enterprise_title", "gs_tier_enterprise_badge", "gs_tier_enterprise_desc",
+            "gs_gas_url_label", "gs_gas_url_optional_hint", "gs_gas_url_required_hint",
+            "gs_cf_url_label", "gs_cf_client_id_label", "gs_cf_client_id_hint", "gs_enterprise_note",
+            "gs_locations_title", "gs_locations_hint", "gs_companies_title", "gs_companies_hint",
+            "gs_quick_add", "gs_add_btn", "gs_users_title", "gs_user_name_hint", "gs_user_email_hint",
+            "gs_user_role_label", "gs_user_company_label", "gs_add_user_btn", "gs_users_empty",
+            "gs_summary_title", "gs_next_btn", "gs_finish_create_btn", "gs_finish_join_btn",
+            "gs_join_subtitle", "gs_err_name_required", "gs_err_code_required",
+            "gs_err_url_required", "gs_err_url_https", "gs_err_client_id",
+            "gs_change_project", "gs_active_project_label", "gs_step_label",
+            "gs_guide_db_label", "gs_guide_use_label", "gs_guide_steps_label",
+            "gs_guide_starter_db", "gs_guide_starter_use", "gs_guide_starter_steps",
+            "gs_guide_growth_db", "gs_guide_growth_use", "gs_guide_growth_steps",
+            "gs_guide_enterprise_db", "gs_guide_enterprise_use", "gs_guide_enterprise_steps",
+            "gs_empty_dropdown_note", "gs_db_selected_label",
+            "gs_load_preset_btn", "gs_clear_all_btn", "gs_preset_loaded_note"
+        )
+        gsKeys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID key: $key", key, idVal)
+            assertNotEquals("Missing EN key: $key", key, enVal)
+            assertTrue("Blank ID value: $key", idVal.isNotBlank())
+            assertTrue("Blank EN value: $key", enVal.isNotBlank())
+        }
+    }
+
+    @Test
+    fun eobsFindingTypes_hasFiveCanonicalTypesAndSmartPositiveNegativeRules() {
+        val types = com.example.data.EObsMasterSettings.DEFAULT_FINDING_TYPES
+        assertEquals(
+            listOf("Unsafe Action", "Unsafe Condition", "Nearmiss", "Safe Action", "Safe Condition"),
+            types
+        )
+
+        assertTrue(com.example.data.EObsMasterSettings.isPositiveFindingType("Safe Action"))
+        assertTrue(com.example.data.EObsMasterSettings.isPositiveFindingType("Safe Condition"))
+        assertTrue(com.example.data.EObsMasterSettings.isPositiveFindingType("Positive Observation"))
+        assertFalse(com.example.data.EObsMasterSettings.isNegativeFindingType("Safe Action"))
+        assertFalse(com.example.data.EObsMasterSettings.isNegativeFindingType("Safe Condition"))
+
+        assertTrue(com.example.data.EObsMasterSettings.isNegativeFindingType("Unsafe Action"))
+        assertTrue(com.example.data.EObsMasterSettings.isNegativeFindingType("Unsafe Condition"))
+        assertTrue(com.example.data.EObsMasterSettings.isNegativeFindingType("Nearmiss"))
+        assertFalse(com.example.data.EObsMasterSettings.isPositiveFindingType("Unsafe Action"))
+        assertFalse(com.example.data.EObsMasterSettings.isPositiveFindingType("Unsafe Condition"))
+        assertFalse(com.example.data.EObsMasterSettings.isPositiveFindingType("Nearmiss"))
+
+        val normalizedTypes = com.example.data.EObsMasterSettings.normalizeFindingTypes(
+            listOf("Unsafe Act", "Unsafe Condition", "Near Miss", "Positive Observation")
+        )
+        assertTrue(normalizedTypes.contains("Safe Action"))
+        assertTrue(normalizedTypes.contains("Safe Condition"))
+        assertTrue(normalizedTypes.contains("Unsafe Action"))
+        assertTrue(normalizedTypes.contains("Nearmiss"))
+
+        val normalizedSev = com.example.data.EObsMasterSettings.normalizeNegativeSeverities(
+            listOf("Minor", "Major", "Serious", "Positive Observation")
+        )
+        assertEquals(listOf("Minor", "Major", "Serious"), normalizedSev)
+
+        assertEquals("Safe Condition", com.example.data.EObsMasterSettings.normalizeSingleFindingType("Safe Condition"))
+        assertEquals("Safe Action", com.example.data.EObsMasterSettings.normalizeSingleFindingType("Positive Observation"))
+        assertEquals("Unsafe Action", com.example.data.EObsMasterSettings.normalizeSingleFindingType("Unsafe Act"))
+        assertEquals("Nearmiss", com.example.data.EObsMasterSettings.normalizeSingleFindingType("Near Miss"))
+    }
+
+    @Test
+    fun eobsTrackerStats_treatsSafeActionAndSafeConditionAsPositive() {
+        val sample = listOf(
+            com.example.data.EObsObservationEntity(
+                tenantKey = "gas:1",
+                observationId = "OBS-S1",
+                generalContractor = "HSSE Tech Operations",
+                location = "Main Gate",
+                typeOfFinding = "Safe Action",
+                findingSeverity = "Positive",
+                status = "Closed"
+            ),
+            com.example.data.EObsObservationEntity(
+                tenantKey = "gas:1",
+                observationId = "OBS-S2",
+                generalContractor = "PT Main Contractor",
+                location = "Workshop A",
+                typeOfFinding = "Safe Condition",
+                findingSeverity = "Positive",
+                status = "Closed"
+            ),
+            com.example.data.EObsObservationEntity(
+                tenantKey = "gas:1",
+                observationId = "OBS-N1",
+                generalContractor = "PT Main Contractor",
+                location = "Platform 04",
+                typeOfFinding = "Unsafe Action",
+                findingSeverity = "Major",
+                status = "Open"
+            )
+        )
+        val stats = com.example.data.EObsTrackerStats.computeTrackerStats(sample)
+        assertEquals(3, stats.totalRecords)
+        assertEquals(2, stats.positiveCount)
+        assertEquals(1, stats.totalNegative)
+        assertEquals(1, stats.openCount)
+    }
+
+    @Test
+    fun starterPreset_containsFiveUsersMatchedWithSuggestedCompanies() {
+        val companies = ProjectSetupConfig.DEFAULT_SUGGESTED_COMPANIES
+        val starterUsers = ProjectSetupConfig.DEFAULT_STARTER_USERS
+        assertEquals(5, starterUsers.size)
+        starterUsers.forEach { user ->
+            assertTrue(
+                "Starter user ${user.name} company ${user.company} must match DEFAULT_SUGGESTED_COMPANIES",
+                companies.any { c -> com.example.data.EObsTrackerStats.isSameCompany(user.company, c) }
+            )
+        }
+        assertTrue(GoogleAppsScriptSnippet.CODE_GS.contains("seedStarterUsersIfEmpty"))
+    }
+
+    @Test
+    fun eobsShortCodes_andPersonMatcher_coverAllFiveFindingTypes() {
+        assertEquals("SA", com.example.data.EObsTrackerStats.findingTypeShortCode("Safe Action"))
+        assertEquals("SA", com.example.data.EObsTrackerStats.findingTypeShortCode("Positive Observation"))
+        assertEquals("SC", com.example.data.EObsTrackerStats.findingTypeShortCode("Safe Condition"))
+        assertEquals("UA", com.example.data.EObsTrackerStats.findingTypeShortCode("Unsafe Action"))
+        assertEquals("UA", com.example.data.EObsTrackerStats.findingTypeShortCode("Unsafe Act"))
+        assertEquals("UC", com.example.data.EObsTrackerStats.findingTypeShortCode("Unsafe Condition"))
+        assertEquals("NM", com.example.data.EObsTrackerStats.findingTypeShortCode("Nearmiss"))
+        assertEquals("NM", com.example.data.EObsTrackerStats.findingTypeShortCode("Near Miss"))
+
+        assertTrue(com.example.data.EObsTrackerStats.isSamePerson("Ahmad Fauzi (HSE Lead)", "ahmad fauzi"))
+        assertTrue(com.example.data.EObsTrackerStats.isSamePerson("Budi Santoso - PT Zakum", "Budi Santoso"))
+        assertFalse(com.example.data.EObsTrackerStats.isSamePerson("Ahmad Fauzi", "Budi Santoso"))
+    }
+
+    @Test
+    fun eobsSodWorkflow_enforcesPicTakeActionAndCreatorConfirmOrReopen() {
+        val openObs = com.example.data.EObsObservationEntity(
+            tenantKey = "gas:1",
+            observationId = "OBS-500",
+            typeOfFinding = "Unsafe Condition",
+            status = "Open",
+            reportedBy = "Rully Beriandi",
+            assignedTo = "Ahmad Fauzi"
+        )
+        // Open: ONLY assigned PIC can Take Action
+        assertTrue(com.example.data.EObsTrackerStats.canUserTakeEObsAction(openObs, "Ahmad Fauzi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserTakeEObsAction(openObs, "Rully Beriandi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserConfirmCloseEObs(openObs, "Rully Beriandi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserReopenEObs(openObs, "Rully Beriandi"))
+
+        // In Progress: ONLY creator can Confirm & Close or Reopen (PIC cannot self-close!)
+        val inProgressObs = openObs.copy(status = "In Progress")
+        assertFalse(com.example.data.EObsTrackerStats.canUserTakeEObsAction(inProgressObs, "Ahmad Fauzi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserConfirmCloseEObs(inProgressObs, "Ahmad Fauzi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserReopenEObs(inProgressObs, "Ahmad Fauzi"))
+        assertTrue(com.example.data.EObsTrackerStats.canUserConfirmCloseEObs(inProgressObs, "Rully Beriandi"))
+        assertTrue(com.example.data.EObsTrackerStats.canUserReopenEObs(inProgressObs, "Rully Beriandi"))
+
+        // Closed negative observation: ONLY creator can Reopen; positive closed stays closed
+        val closedObs = openObs.copy(status = "Closed")
+        assertTrue(com.example.data.EObsTrackerStats.canUserReopenEObs(closedObs, "Rully Beriandi"))
+        assertFalse(com.example.data.EObsTrackerStats.canUserReopenEObs(closedObs, "Ahmad Fauzi"))
+
+        val positiveClosed = closedObs.copy(typeOfFinding = "Safe Action")
+        assertFalse(com.example.data.EObsTrackerStats.canUserReopenEObs(positiveClosed, "Rully Beriandi"))
     }
 }

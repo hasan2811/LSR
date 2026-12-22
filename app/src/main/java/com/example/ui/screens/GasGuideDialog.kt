@@ -3,21 +3,22 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.background
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -28,6 +29,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppLanguage
 import com.example.data.GoogleAppsScriptSnippet
+import com.example.ui.theme.BrandEmerald
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.SafetyBlue
 import com.example.ui.theme.SafetyTeal
@@ -40,6 +42,31 @@ fun GasGuideDialog(
 ) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    var savedFileMessage by remember { mutableStateOf<String?>(null) }
+
+    val saveFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(GoogleAppsScriptSnippet.CODE_GS.toByteArray(Charsets.UTF_8))
+                } ?: error("OutputStream null")
+            }.onSuccess {
+                savedFileMessage = if (language == AppLanguage.ID) {
+                    "File Code.gs v4.0 berhasil disimpan!"
+                } else {
+                    "Code.gs v4.0 saved successfully!"
+                }
+            }.onFailure {
+                savedFileMessage = if (language == AppLanguage.ID) {
+                    "Gagal menyimpan file Code.gs."
+                } else {
+                    "Failed to save Code.gs file."
+                }
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -75,7 +102,7 @@ fun GasGuideDialog(
                             modifier = Modifier.size(40.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.MenuBook, contentDescription = null, tint = SafetyBlue)
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = SafetyBlue)
                             }
                         }
                         Column {
@@ -85,7 +112,7 @@ fun GasGuideDialog(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (language == AppLanguage.ID) "Sinkronisasi Sheets & Findings Otomatis" else "Auto-sync Sheets & Findings",
+                                text = if (language == AppLanguage.ID) "v4.0 • Audit_Ledger, Sheets & User Auth" else "v4.0 • Audit_Ledger, Sheets & User Auth",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -105,7 +132,7 @@ fun GasGuideDialog(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = if (language == AppLanguage.ID) {
@@ -121,19 +148,19 @@ fun GasGuideDialog(
                     val steps = if (language == AppLanguage.ID) listOf(
                         "1. Buka spreadsheet baru di Google Sheets (sheets.new).",
                         "2. Klik menu Ekstensi (Extensions) > Apps Script.",
-                        "3. Hapus seluruh isi Code.gs, lalu klik tombol 'Salin Kode Code.gs' di bawah dan tempelkan (paste).",
-                        "4. Klik tombol Simpan (ikon disket), lalu klik 'Terapkan' (Deploy) > 'Penerapan Baru' (New Deployment).",
-                        "5. Pilih jenis 'Aplikasi Web' (Web App), set 'Jalankan sebagai: Saya' dan 'Akses: Siapa Saja (Anyone)'.",
-                        "6. Klik 'Terapkan', berikan izin (Authorize), lalu salin URL Web App yang berakhiran /exec.",
-                        "7. Tempelkan URL tersebut di menu Profil & Cloud pada aplikasi ini."
+                        "3. Download atau Salin isi Code.gs di bawah, hapus kode default di editor, lalu tempel dan Simpan (Ctrl+S / Cmd+S).",
+                        "4. Pilih fungsi 'setupSheets' di toolbar atas -> klik Run (izin akses) untuk membuat 4 tab: LSR_Inspections, LSR_Findings, Audit_Ledger, dan user.",
+                        "5. Klik 'Terapkan' (Deploy) > 'Penerapan baru' (New deployment) > Web app ('Jalankan sebagai: Saya' & 'Akses: Siapa saja / Anyone').",
+                        "6. Klik Terapkan, izinkan akses, lalu salin URL Web App yang berakhiran /exec.",
+                        "7. Tempelkan URL /exec tersebut di Get Started (Starter • Code.gs) atau di menu Settings > Cloud Sync."
                     ) else listOf(
                         "1. Create a new spreadsheet at sheets.new.",
                         "2. Click Extensions > Apps Script.",
-                        "3. Replace existing Code.gs content with the script copied below.",
-                        "4. Save and click 'Deploy' > 'New Deployment'.",
-                        "5. Select type 'Web App', set 'Execute as: Me', and 'Who has access: Anyone'.",
-                        "6. Click Deploy, Authorize access, and copy the Web App URL ending in /exec.",
-                        "7. Paste the URL into the Profile & Cloud tab in this app."
+                        "3. Download or copy Code.gs below, replace the default editor code, and Save (Ctrl+S / Cmd+S).",
+                        "4. Select 'setupSheets' in the top toolbar -> click Run (authorize) to auto-create LSR_Inspections, LSR_Findings, Audit_Ledger, and user tabs.",
+                        "5. Click Deploy > New deployment > Web app ('Execute as: Me', 'Who has access: Anyone').",
+                        "6. Authorize access and copy the Web App URL ending in /exec.",
+                        "7. Paste that /exec URL into Get Started (Starter • Code.gs) or Settings > Cloud Sync."
                     )
 
                     steps.forEach { stepText ->
@@ -150,10 +177,25 @@ fun GasGuideDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    savedFileMessage?.let { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BrandEmerald.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BrandEmerald,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
 
                     Text(
-                        text = "Source Code Code.gs (v2.0 with Findings Tracker):",
+                        text = "Source Code Code.gs (v4.0 • Audit_Ledger + Findings Tracker):",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -181,33 +223,57 @@ fun GasGuideDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Bottom copy button
-                Button(
-                    onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText("Google Apps Script Code", GoogleAppsScriptSnippet.CODE_GS)
-                        clipboard.setPrimaryClip(clip)
-                        copied = true
-                        onCodeCopied()
-                    },
+                // Bottom Download + Copy buttons
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (copied) SafetyTeal else SafetyBlue)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        if (copied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        if (copied) {
-                            if (language == AppLanguage.ID) "Kode Code.gs Berhasil Disalin!" else "Code.gs Copied to Clipboard!"
-                        } else {
-                            if (language == AppLanguage.ID) "Salin Kode Code.gs Lengkap" else "Copy Full Code.gs Script"
+                    OutlinedButton(
+                        onClick = { saveFileLauncher.launch("Code.gs") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Download Code.gs",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = ClipData.newPlainText("Google Apps Script Code", GoogleAppsScriptSnippet.CODE_GS)
+                            clipboard.setPrimaryClip(clip)
+                            copied = true
+                            onCodeCopied()
                         },
-                        fontWeight = FontWeight.Bold
-                    )
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (copied) SafetyTeal else SafetyBlue)
+                    ) {
+                        Icon(
+                            if (copied) Icons.Default.CheckCircle else Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (copied) {
+                                if (language == AppLanguage.ID) "Tersalin!" else "Copied!"
+                            } else {
+                                if (language == AppLanguage.ID) "Salin Code.gs" else "Copy Code.gs"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.net.Uri
 import com.example.data.*
 import com.example.ui.PagedFindingsUiState
 import com.example.ui.components.ActiveFilterSummaryStrip
@@ -64,7 +63,7 @@ fun FindingsScreen(
     availableLocations: List<String> = emptyList(),
     onRefresh: () -> Unit = {},
     onExportCsv: () -> Unit = {},
-    onAttachEvidencePhoto: (findingId: Int, sourceUri: Uri) -> Unit = { _, _ -> },
+    onAttachEvidencePhoto: (findingId: Int, captured: CapturedEvidenceResult) -> Unit = { _, _ -> },
     onSendFindingMessage: (findingId: Int, message: String) -> Unit = { _, _ -> },
     onSendReminderPing: (findingId: Int) -> Unit = {},
     onGetActionLogs: (findingId: Int) -> Flow<List<ActionHistoryLog>>,
@@ -73,13 +72,14 @@ fun FindingsScreen(
     onVerifyAndClose: (findingId: Int, rating: Int, comment: String) -> Unit,
     onReopenFinding: (findingId: Int, reason: String) -> Unit,
     onUpdateStatus: (id: Int, status: String, correctiveAction: String) -> Unit,
-    onDeleteFinding: (id: Int) -> Unit,
     canManageFinding: (FindingItem) -> Boolean = { true },
     pagedState: PagedFindingsUiState? = null,
     onPagedSearchChanged: (String) -> Unit = {},
     onPagedFilterChanged: (String) -> Unit = {},
     onLoadNextPage: () -> Unit = {},
     onRetryAppend: () -> Unit = {},
+    currentInspectorName: String = "",
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var localFilter by remember { mutableStateOf("ALL") } // "ALL", "OPEN", "IN_REVIEW", "CLOSED", "REOPENED", "OVERDUE"
@@ -118,18 +118,14 @@ fun FindingsScreen(
             onReopen = { reason ->
                 onReopenFinding(currentActiveFinding.id, reason)
             },
-            onAttachEvidencePhoto = { uri ->
-                onAttachEvidencePhoto(currentActiveFinding.id, uri)
+            onAttachEvidencePhoto = { captured ->
+                onAttachEvidencePhoto(currentActiveFinding.id, captured)
             },
             onSendMessage = { msg ->
                 onSendFindingMessage(currentActiveFinding.id, msg)
             },
             onSendReminder = {
                 onSendReminderPing(currentActiveFinding.id)
-            },
-            onDeleteFinding = {
-                onDeleteFinding(currentActiveFinding.id)
-                selectedFindingForDetail = null
             }
         )
         return
@@ -207,126 +203,185 @@ fun FindingsScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        // Top Header
+        if (showHeader) {
+            // Top Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = AppStrings.get("findings_title", language),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = AppStrings.get("findings_subtitle", language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (findings.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilledTonalIconButton(onClick = onExportCsv) {
+                            Icon(
+                                imageVector = Icons.Default.TableView,
+                                contentDescription = AppStrings.get("export_csv_btn", language),
+                                tint = SafetyTeal
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                val openItems = findings.filter { !it.status.equals("CLOSED", ignoreCase = true) }
+                                val sb = StringBuilder()
+                                sb.append("⚠️ *HSE NON-COMPLIANCE & FINDINGS ACTION REGISTER*\n")
+                                sb.append("Total Temuan Aktif: ${openItems.size} item\n\n")
+                                openItems.forEachIndexed { idx, f ->
+                                    sb.append("${idx + 1}. [${f.status.uppercase()}] ${f.ruleId} - ${f.category}\n")
+                                    sb.append("   Area: ${f.area} | Inspektur: ${f.inspectorName}\n")
+                                    sb.append("   PIC: ${f.assignedPicName} (${f.assignedPicRole})\n")
+                                    sb.append("   Isu: ${f.itemText}\n")
+                                    if (f.correctiveAction.isNotBlank()) {
+                                        sb.append("   Tindakan Koreksi: ${f.correctiveAction}\n")
+                                    }
+                                    if (f.satisfactionRating > 0) {
+                                        sb.append("   Rating: ${f.satisfactionRating}/5 ⭐\n")
+                                    }
+                                    sb.append("\n")
+                                }
+                                val sendIntent = Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    putExtra(Intent.EXTRA_TEXT, sb.toString())
+                                    type = "text/plain"
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Bagikan Register Temuan HSE"))
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share Findings",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        // Clean Feed Header Row: Title + Count on Left, Circular Refresh & Filter on Right
+        val totalFilterBadge = filterCriteria.activeCount + (if (searchQuery.isNotBlank()) 1 else 0)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
-                    text = AppStrings.get("findings_title", language),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = if (language == AppLanguage.ID) "Temuan LSR" else "All Findings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = AppStrings.get("findings_subtitle", language),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = "${filteredFindings.size}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
             }
 
-            if (findings.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilledTonalIconButton(onClick = onExportCsv) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onRefresh,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Default.TableView,
-                            contentDescription = AppStrings.get("export_csv_btn", language),
-                            tint = SafetyTeal
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    FilledTonalIconButton(
-                        onClick = {
-                            val openItems = findings.filter { !it.status.equals("CLOSED", ignoreCase = true) }
-                            val sb = StringBuilder()
-                            sb.append("⚠️ *HSE NON-COMPLIANCE & FINDINGS ACTION REGISTER*\n")
-                            sb.append("Total Temuan Aktif: ${openItems.size} item\n\n")
-                            openItems.forEachIndexed { idx, f ->
-                                sb.append("${idx + 1}. [${f.status.uppercase()}] ${f.ruleId} - ${f.category}\n")
-                                sb.append("   Area: ${f.area} | Inspektur: ${f.inspectorName}\n")
-                                sb.append("   PIC: ${f.assignedPicName} (${f.assignedPicRole})\n")
-                                sb.append("   Isu: ${f.itemText}\n")
-                                if (f.correctiveAction.isNotBlank()) {
-                                    sb.append("   Tindakan Koreksi: ${f.correctiveAction}\n")
-                                }
-                                if (f.satisfactionRating > 0) {
-                                    sb.append("   Rating: ${f.satisfactionRating}/5 ⭐\n")
-                                }
-                                sb.append("\n")
+                }
+
+                BadgedBox(
+                    badge = {
+                        if (totalFilterBadge > 0) {
+                            Badge(containerColor = DangerRed, contentColor = Color.White) {
+                                Text("$totalFilterBadge", fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             }
-                            val sendIntent = Intent().apply {
-                                action = Intent.ACTION_SEND
-                                putExtra(Intent.EXTRA_TEXT, sb.toString())
-                                type = "text/plain"
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Bagikan Register Temuan HSE"))
                         }
+                    }
+                ) {
+                    Surface(
+                        onClick = { showFilterSheet = true },
+                        shape = CircleShape,
+                        color = SafetyBlue,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Share Findings",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = AppStrings.get("filter_sheet_title", language),
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Mini KPI row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            FindingKpiBadge(
-                label = if (language == AppLanguage.ID) "Terbuka" else "Open",
-                count = openCount,
-                color = DangerRed,
-                modifier = Modifier.weight(1f)
-            )
-            FindingKpiBadge(
-                label = if (language == AppLanguage.ID) "Ditinjau" else "In Review",
-                count = inReviewCount,
-                color = AmberGold,
-                modifier = Modifier.weight(1f)
-            )
-            FindingKpiBadge(
-                label = if (language == AppLanguage.ID) "Selesai" else "Closed",
-                count = closedCount,
-                color = SafetyTeal,
-                modifier = Modifier.weight(1f)
-            )
-            FindingKpiBadge(
-                label = if (language == AppLanguage.ID) "Ulang" else "Reopen",
-                count = reopenedCount,
-                color = CriticalOrange,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Sleek High-Contrast Search + Filter Button
-        SleekSearchFilterBar(
-            query = searchQuery,
-            onQueryChange = { q ->
-                if (pagedState != null) onPagedSearchChanged(q) else localSearchQuery = q
-            },
-            placeholder = if (language == AppLanguage.ID) "Cari temuan, PIC, area, atau aturan..." else "Search findings, PIC, area, or rule...",
-            activeFilterCount = filterCriteria.activeCount,
-            onOpenFilterSheet = { showFilterSheet = true }
-        )
-
-        if (filterCriteria.activeCount > 0) {
+        if (filterCriteria.activeCount > 0 || searchQuery.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
-            ActiveFilterSummaryStrip(
-                language = language,
-                criteria = filterCriteria,
-                onUpdate = onFilterCriteriaChange,
-                onResetAll = { onFilterCriteriaChange(ActivityFilterCriteria()) }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (searchQuery.isNotBlank()) {
+                    InputChip(
+                        selected = true,
+                        onClick = {
+                            if (pagedState != null) onPagedSearchChanged("") else localSearchQuery = ""
+                        },
+                        label = { Text("🔍 \"$searchQuery\"", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        trailingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp)) }
+                    )
+                }
+                if (filterCriteria.activeCount > 0) {
+                    ActiveFilterSummaryStrip(
+                        language = language,
+                        criteria = filterCriteria,
+                        onUpdate = onFilterCriteriaChange,
+                        onResetAll = { onFilterCriteriaChange(ActivityFilterCriteria()) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         if (showFilterSheet) {
@@ -338,13 +393,18 @@ fun FindingsScreen(
                 availableCompanies = resolvedCompanies,
                 availableLocations = resolvedLocations,
                 onApply = onFilterCriteriaChange,
-                onDismiss = { showFilterSheet = false }
+                onDismiss = { showFilterSheet = false },
+                searchQuery = searchQuery,
+                onSearchQueryChange = { q ->
+                    if (pagedState != null) onPagedSearchChanged(q) else localSearchQuery = q
+                },
+                searchPlaceholder = if (language == AppLanguage.ID) "Cari temuan, PIC, area, atau aturan..." else "Search findings, PIC, area, or rule..."
             )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Filter chips
+        // Clean Status Filter Pills (matching reference design)
         val selectStatus: (String) -> Unit = { statusKey ->
             if (pagedState != null) onPagedFilterChanged(statusKey) else localFilter = statusKey
         }
@@ -354,41 +414,98 @@ fun FindingsScreen(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
+            @Composable
+            fun StatusPill(
+                label: String,
+                selected: Boolean,
+                dotColor: Color? = null,
+                onClick: () -> Unit
+            ) {
+                Surface(
+                    onClick = onClick,
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (selected) DarkNavySurface else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) DarkNavySurface else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (dotColor != null && !selected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                        }
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            StatusPill(
+                label = if (language == AppLanguage.ID) "SEMUA (${findings.size})" else "ALL RECORDS",
                 selected = selectedFilter == "ALL",
-                onClick = { selectStatus("ALL") },
-                label = { Text("${AppStrings.get("filter_all", language)} (${findings.size})") }
+                onClick = { selectStatus("ALL") }
             )
-            FilterChip(
+            if (currentInspectorName.isNotBlank()) {
+                val isMyPic = filterCriteria.userName.equals(currentInspectorName, ignoreCase = true)
+                StatusPill(
+                    label = AppStrings.get("my_pic_tasks", language).uppercase(),
+                    selected = isMyPic,
+                    dotColor = SafetyBlue,
+                    onClick = {
+                        onFilterCriteriaChange(
+                            filterCriteria.copy(userName = if (isMyPic) "" else currentInspectorName)
+                        )
+                    }
+                )
+            }
+            StatusPill(
+                label = if (language == AppLanguage.ID) "TERBUKA ($openCount)" else "OPEN ($openCount)",
                 selected = selectedFilter == "OPEN",
-                onClick = { selectStatus("OPEN") },
-                label = { Text(if (language == AppLanguage.ID) "Terbuka ($openCount)" else "Open ($openCount)") },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DangerRed.copy(alpha = 0.15f))
+                dotColor = DangerRed,
+                onClick = { selectStatus("OPEN") }
             )
-            FilterChip(
+            StatusPill(
+                label = if (language == AppLanguage.ID) "DITINJAU ($inReviewCount)" else "IN REVIEW ($inReviewCount)",
                 selected = selectedFilter == "IN_REVIEW",
-                onClick = { selectStatus("IN_REVIEW") },
-                label = { Text(if (language == AppLanguage.ID) "Ditinjau ($inReviewCount)" else "In Review ($inReviewCount)") },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = AmberGold.copy(alpha = 0.15f))
+                dotColor = AmberGold,
+                onClick = { selectStatus("IN_REVIEW") }
             )
-            FilterChip(
+            StatusPill(
+                label = if (language == AppLanguage.ID) "SELESAI ($closedCount)" else "CLOSED ($closedCount)",
                 selected = selectedFilter == "CLOSED",
-                onClick = { selectStatus("CLOSED") },
-                label = { Text(if (language == AppLanguage.ID) "Selesai ($closedCount)" else "Closed ($closedCount)") },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SafetyTeal.copy(alpha = 0.15f))
+                dotColor = BrandEmerald,
+                onClick = { selectStatus("CLOSED") }
             )
-            FilterChip(
-                selected = selectedFilter == "REOPENED",
-                onClick = { selectStatus("REOPENED") },
-                label = { Text(if (language == AppLanguage.ID) "Dibuka Ulang ($reopenedCount)" else "Reopened ($reopenedCount)") },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = CriticalOrange.copy(alpha = 0.15f))
-            )
-            FilterChip(
-                selected = selectedFilter == "OVERDUE",
-                onClick = { selectStatus("OVERDUE") },
-                label = { Text("${AppStrings.get("sla_overdue", language)} ($overdueCount)") },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = DangerRed.copy(alpha = 0.18f))
-            )
+            if (reopenedCount > 0) {
+                StatusPill(
+                    label = if (language == AppLanguage.ID) "ULANG ($reopenedCount)" else "REOPENED ($reopenedCount)",
+                    selected = selectedFilter == "REOPENED",
+                    dotColor = CriticalOrange,
+                    onClick = { selectStatus("REOPENED") }
+                )
+            }
+            if (overdueCount > 0) {
+                StatusPill(
+                    label = "${AppStrings.get("sla_overdue", language).uppercase()} ($overdueCount)",
+                    selected = selectedFilter == "OVERDUE",
+                    dotColor = DangerRed,
+                    onClick = { selectStatus("OVERDUE") }
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -508,8 +625,7 @@ fun FindingsScreen(
                         EnterpriseFindingCard(
                             language = language,
                             finding = finding,
-                            onClick = { selectedFindingForDetail = finding },
-                            onDeleteClicked = { onDeleteFinding(finding.id) }
+                            onClick = { selectedFindingForDetail = finding }
                         )
                     }
 
@@ -638,46 +754,11 @@ private fun FindingSkeletonCard() {
 }
 
 @Composable
-fun FindingKpiBadge(
-    label: String,
-    count: Int,
-    color: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = color.copy(alpha = 0.1f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.3f)),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = color
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
 fun EnterpriseFindingCard(
     language: AppLanguage,
     finding: FindingItem,
-    onClick: () -> Unit,
-    onDeleteClicked: () -> Unit
+    showSourceBadge: Boolean = false,
+    onClick: () -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
     val formattedDate = remember(finding.timestamp) { dateFormat.format(Date(finding.timestamp)) }
@@ -698,22 +779,29 @@ fun EnterpriseFindingCard(
     }
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(2.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .testTag("finding_item_card_${finding.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Header Row: Rule ID + Critical Badge + Status Badge
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(statusColor)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+            // Header Row: Source Badge (optional) + Rule ID + Critical Badge + Status Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -721,8 +809,28 @@ fun EnterpriseFindingCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
                 ) {
+                    if (showSourceBadge) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = SafetyBlue.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.38f))
+                        ) {
+                            Text(
+                                text = "LSR",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SafetyBlue,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
@@ -732,6 +840,8 @@ fun EnterpriseFindingCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -743,11 +853,13 @@ fun EnterpriseFindingCard(
                             border = BorderStroke(1.dp, CriticalOrange.copy(alpha = 0.4f))
                         ) {
                             Text(
-                                text = "CRITICAL",
+                                text = "CRIT",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Black,
                                 color = CriticalOrange,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -763,7 +875,10 @@ fun EnterpriseFindingCard(
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Black,
                                 color = DangerRed,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
                         }
                     } else if (!finding.status.equals("CLOSED", ignoreCase = true)) {
@@ -773,11 +888,13 @@ fun EnterpriseFindingCard(
                             color = AmberGold.copy(alpha = 0.12f)
                         ) {
                             Text(
-                                text = "${AppStrings.get("sla_remaining", language)}: ${remHours}j",
+                                text = "${remHours}h",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AmberGold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -804,7 +921,9 @@ fun EnterpriseFindingCard(
                             text = statusLabel,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = statusColor
+                            color = statusColor,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -842,6 +961,9 @@ fun EnterpriseFindingCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -850,11 +972,14 @@ fun EnterpriseFindingCard(
                             text = if (finding.assignedPicName.isNotBlank()) finding.assignedPicName else "Belum Ada PIC",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     Row(
+                        modifier = Modifier.weight(0.9f, fill = false),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -862,7 +987,9 @@ fun EnterpriseFindingCard(
                         Text(
                             text = finding.area,
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -937,6 +1064,7 @@ fun EnterpriseFindingCard(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -1,6 +1,6 @@
 # Architecture & Business Rules (Single Source of Truth)
 
-Dokumen ini menyatukan **status arsitektur sistem terkini**, **skema database & API**, **matriks otorisasi (RBAC + Segregation of Duties)**, serta **daftar roadmap & tech debt** sebagai panduan tunggal pengembangan **HSE LSR Inspector** (`com.lowerzakum.lsr`).
+Dokumen ini menyatukan **status arsitektur sistem terkini**, **arsitektur Anti-Manipulasi 3 Lapis**, **skema database & API**, **matriks otorisasi (RBAC + Segregation of Duties)**, serta **daftar roadmap & tech debt** sebagai panduan tunggal pengembangan **HSSE.Tech (`e.Obs` & `LSR`)** (`com.lowerzakum.lsr`).
 
 ---
 
@@ -8,46 +8,90 @@ Dokumen ini menyatukan **status arsitektur sistem terkini**, **skema database & 
 
 | Komponen | Nilai / Standar Terkini |
 | :--- | :--- |
-| **Application ID** | `com.lowerzakum.lsr` |
+| **Application Name / ID / Version** | **HSSE.Tech** (`com.lowerzakum.lsr`, **Version 1.1** `versionCode = 2`, **© 2025 HSSE.Tech**) |
 | **Firebase Project** | `lowerzakum-482af` |
-| **Android SDK / Language** | Min SDK 24, Target/Compile SDK 36, Kotlin `2.2.10`, AGP `9.5.2`, KSP `2.3.6` |
-| **UI Layer** | Jetpack Compose M3 (BOM `2024.09.00`), 4 tab utama (`DASHBOARD`, `FEED`, `FINDINGS`, `SETTINGS`) |
-| **Local Storage** | Room `2.7.0` (`AppDatabase` **v6**, non-destructive `MIGRATION_3_4`, `MIGRATION_4_5`, `MIGRATION_5_6`) + `SharedPreferences` (dikecualikan dari cloud backup & device transfer) |
-| **Cloud Backend 1** | Firebase Auth, Cloud Firestore (100 MB disk cache + cursor `startAfter` + delta `updatedAt`), Firebase Storage, FCM |
-| **Cloud Backend 2** | Google Apps Script **`v3.2`** (`Code.gs` <-> `GoogleAppsScriptSnippet.kt`) + Google Sheets |
-| **Background Engine** | WorkManager (`SyncWorker`, `DraftReminderWorker`, `CacheEvictionWorker`) + Foreground Polling (`20s` dengan backoff `20s -> 40s -> 80s -> 180s`) |
-| **Test Suite** | `ScaleFeaturesUnitTest.kt` — **21 unit tests** |
+| **Android SDK / Language** | Min SDK 24, Target/Compile SDK 36, Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6` |
+| **UI Layer** | Clean Splash (`HsseSplashScreen.kt`, tanpa loading bar) + Clean Header & Rich Sidebar (`HsseSidebarDrawer.kt`) + **3-Item Floating `+` Bottom Bar** (`Activity`, floating `+` **LSR/e.Obs** kontekstual, `Dashboard`) + Unified Feed + `IntegrityVerifierScreen` (`AppNavTab.INTEGRITY`) |
+| **Local Storage & Vault** | Room `2.7.0` (`AppDatabase` **v8**, non-destructive `MIGRATION_3_4`..`MIGRATION_7_8`), `SecurityVault` (Android Keystore AES-256-GCM), Isolated Private Photo Vault (`filesDir/evidence_vault/`), `SharedPreferences` (dikecualikan dari cloud backup & device transfer) |
+| **Capture, GPS & Anti-Tamper** | CameraX `1.5.0` (`CameraXCaptureDialog`), Play Services Location `21.3.0` (`LocationGuard`), `ExifInterface` `1.4.2` (`EvidencePhotoHelper`), `AntiTamperCrypto` (SHA-256 Hash Chain + HMAC-SHA256), `SecurityNetworkClient` (TLS 1.3 HTTPS-only + `cleartextTrafficPermitted="false"`) |
+| **Cloud Backend 1** | Firebase Auth, Cloud Firestore (100 MB disk cache + cursor `startAfter` + delta `updatedAt` + `audit_ledger`), Firebase Storage, FCM |
+| **Cloud Backend 2 & e.Obs** | Google Apps Script **`v4.0`** (`GoogleAppsScriptSnippet.kt` — `Audit_Ledger` + `append_ledger`) + e.Obs Dual-Gateway (**Cloudflare SaaS** `/api/login`, `/api/gateway`, `/api/tracker`, `/api/img` **atau** **Own GAS** HTTPS `/exec` + opsional Groq API) + **1-Tap Dummy Demo Accounts** |
+| **Background Engine** | WorkManager `2.12.0` (`SyncWorker`, `DraftReminderWorker`, `CacheEvictionWorker`) + Foreground Polling (`20s` dengan backoff `20s -> 40s -> 80s -> 180s`) |
+| **Test Suite** | `ScaleFeaturesUnitTest.kt` + `ExampleRobolectricTest.kt` — **32 unit tests lulus** |
 
 ---
 
-## 2. Arsitektur Aliran Data Dual-Pipeline
+## 2. Arsitektur Anti-Manipulasi & Auditability (3 Lapis Pertahanan)
 
 ```mermaid
 flowchart TD
-    UI["Jetpack Compose UI\n(SurveyView, Dashboard, Feed, Findings, Settings)"] -->|"Intents / Actions"| VM["LsrViewModel (StateFlow)"]
-    VM -->|"Optimistic Local Write + Double-Submit Guard"| Repo["LsrRepository"]
-    Repo -->|"ACID Cache & Drafts"| Room["Room SQLite (AppDatabase v6)"]
-    Repo -->|"WorkManager Outbox & Eviction"| Worker["SyncWorker / CacheEvictionWorker"]
-    Repo -->|"Cursor startAfter + Delta + 100MB Cache"| FS["Cloud Firestore (lowerzakum-482af)"]
-    Repo -->|"Evidence JPEG <=1280px"| Storage["Firebase Storage"]
-    Repo -->|"doGet (?t=epoch) / doPost + 25s Mutation Lock"| GAS["Google Apps Script v3.2 (Code.gs)"]
-    Worker -->|"Retry submit_inspection & Finding Updates"| GAS
-    GAS <-->|"LockService + flush() + Dynamic Headers"| Sheets["Google Sheets:\nLSR_Inspections | LSR_Findings | user"]
+    L1["LAPIS 1: INPUT LAPANGAN\n• CameraXCaptureDialog (Live Camera Only, NO Gallery)\n• LocationGuard (Block Mock GPS / Unavailable GPS)\n• Canvas Watermark + EXIF GPS/Time + filesDir/evidence_vault/\n• capturedAt & gpsTime Read-Only + Mode LATE ENTRY"]
+    L2["LAPIS 2: TRANSMISI & PENYIMPANAN LOKAL\n• SecurityVault (Android Keystore AES-256-GCM)\n• SecurityNetworkClient (TLS 1.3 HTTPS-Only, cleartext=false)\n• HMAC-SHA256 (X-Signature + X-Request-Timestamp)\n• Strict Append-Only (NO DELETE / NO Historical Overwrite)"]
+    L3["LAPIS 3: DATABASE & AUDIT\n• photo_sha256 + SHA-256 Hash Chaining (prevHash -> recordHash)\n• Room v8 (audit_ledger_events) + Firestore audit_ledger + GAS v4.0 Audit_Ledger\n• IntegrityVerifierScreen (Verify Integrity: VERIFIED / AUDITABLE vs TAMPERED)"]
+
+    L1 --> L2 --> L3
 ```
 
-### Aturan Sinkronisasi, Pagination & Caching
-1. **Offline-First & Zero Data Loss**: Setiap jawaban survei, temuan, dan perubahan status ditulis lebih dulu ke Room v6 sebelum dikirim ke cloud.
-2. **Cursor-Based Pagination (Keyset, bukan `OFFSET`)**: Daftar Temuan (`FindingsScreen`) dan Aktivitas (`FeedScreen`) memuat batch `25` item memakai keyset `(timestamp, id)` di Room dan `startAfter(lastVisibleSnapshot)` + `FieldPath.documentId()` di Firestore, dipicu otomatis oleh *prefetching* pada **75% posisi scroll**.
-3. **Multi-Layer Smart Cache & TTL**: L1 dibatasi maks. `250` item aktif (`capL1Window`) + `LruCache(200)` detail; L2 Room v6 + Firestore 100 MB di-revalidate via delta `updatedAt` (throttle 30s); `CacheEvictionWorker` berjalan tiap 24 jam untuk memangkas temuan `CLOSED` tersinkronisasi > 7 hari, notifikasi dibaca > 30 hari, dan cache foto > 50 MB (foto temuan aktif/belum sinkron dilindungi).
-4. **Rumus Skor Kepatuhan Tunggal**: `LsrRepository.calculateComplianceScore(yesCount, noCount)` menghitung `round((yes * 100.0) / (yes + no))` (mengembalikan `100` jika `yes + no == 0`). Nilai `NA` **tidak** dimasukkan ke penyebut maupun pembilang.
-5. **25-Second Mutation Lock**: Mutasi temuan lokal menandai kunci `${timestamp}_${ruleId}_${area}` di `pendingLocalMutations` selama 25 detik agar polling latar belakang dari GAS tidak menimpa perubahan optimistik (*state flicker*).
-6. **Full Retry Payload di `SyncWorker`**: Saat `SyncWorker` mengirim ulang `InspectionRecord` yang tertunda (`isSynced = 0`), daftar temuan terkait diambil ulang via `LsrDao.getFindingsByInspectionRecordId(recordId)` sehingga `answers`, `applicableModules`, dan `findings` tetap utuh terkirim ke GAS.
+### Aturan Kriptografi & Waktu (`AntiTamperCrypto.kt`)
+1. **Genesis Hash**: `0000000000000000000000000000000000000000000000000000000000000000` (64 karakter `0`).
+2. **Format Kanonik SHA-256**:
+   - **e.Obs (UA/UC)**:
+     `record_id | event_type | captured_at | gps_time | lat,lng,acc | category | status | photo_sha256 | prev_hash`
+     *(Format `lat,lng,acc` memakai `Locale.US`: `%.6f,%.6f,%.1f`; jika tanpa foto memakai `"NO_PHOTO"`).*
+   - **LSR (Life-Saving Rules)**:
+     `record_id | lsr_rule_id | check_result | inspector_id | captured_at | gps_time | lat,lng,acc | photo_sha256 | prev_hash`
+3. **Aturan Anti-Backdate & `LATE ENTRY`**:
+   - `capturedAt` dan `gpsTime` berasal mutlak dari sistem/satelit saat kejadian dibuat (`read-only`, picker tanggal manual dihapus).
+   - Mode pelaporan tertunda (`entryFlag = "LATE_ENTRY"`) mewajibkan `incidentDate` + `lateEntryReason` tanpa pernah mengubah `capturedAt`.
+4. **Deteksi Tamper (`verifyLedgerChain`)**:
+   - `CHAIN_BROKEN`: `event.prevHash != expectedPrevHash` (dimulai dari `GENESIS_HASH`).
+   - `HASH_MISMATCH`: `computeRecordHashForEvent(event) != event.recordHash`.
+   - `PHOTO_HASH_MISMATCH`: Hash SHA-256 file di `filesDir/evidence_vault/` tidak cocok dengan `event.photoSha256`.
+   - `CLOCK_ANOMALY_GPS_DRIFT`: `|capturedAt - gpsTime| > 5 menit` (`300.000 ms`).
+   - `CLOCK_ANOMALY_SERVER_FUTURE`: `capturedAt > serverReceivedAt + 2 menit` (`120.000 ms`).
+   - `CLOCK_ANOMALY_NON_MONOTONIC`: `capturedAt < prevCapturedAt`.
 
 ---
 
-## 3. Skema Data & Endpoint Kontrak
+## 3. Arsitektur Aliran Data Dual-Pipeline
 
-### A. Cloud Firestore (`firestore.rules` & `firestore.indexes.json`)
+```mermaid
+flowchart TD
+    UI["Jetpack Compose UI\n(SurveyView, EObsForm, Dashboard, Feed, FindingDetail, IntegrityVerifier)"] -->|"Intents / Actions"| VM["LsrViewModel (StateFlow)"]
+    VM -->|"LocationGuard + Optimistic Append-Only Write"| Repo["LsrRepository / EObsRepository"]
+    Repo -->|"Room v8 + AES-256-GCM Encrypted Outbox"| Room["Room SQLite (AppDatabase v8)"]
+    Repo -->|"WorkManager Outbox & Maintenance"| Worker["SyncWorker / CacheEvictionWorker"]
+    Repo -->|"TLS 1.3 + Cursor startAfter + Delta + audit_ledger"| FS["Cloud Firestore (lowerzakum-482af)"]
+    Repo -->|"Watermarked JPEG <=1280px"| Storage["Firebase Storage"]
+    Repo -->|"HTTPS + HMAC X-Signature + 25s Mutation Lock"| GAS["Google Apps Script v4.0 / Cloudflare SaaS"]
+    Worker -->|"Retry Inspections, Findings & AuditLedgerEvent"| GAS
+    GAS <-->|"LockService + flush() + Append-Only Ledger"| Sheets["Google Sheets:\nLSR_Inspections | LSR_Findings | Audit_Ledger | user"]
+```
+
+### Aturan Sinkronisasi, Pagination & Append-Only Caching
+1. **Offline-First & Zero Data Loss**: Setiap jawaban survei, temuan, observasi `e.Obs`, dan event ledger ditulis lebih dulu ke Room v8 sebelum dikirim ke cloud.
+2. **Cursor-Based Pagination (Keyset, bukan `OFFSET`)**: Daftar Temuan dan Aktivitas memuat batch `25` item memakai keyset `(timestamp, id)` di Room dan `startAfter(lastVisibleSnapshot)` + `FieldPath.documentId()` di Firestore, dipicu otomatis oleh *prefetching* pada **75% posisi scroll**.
+3. **Multi-Layer Smart Cache & Append-Only Maintenance**:
+   - L1 dibatasi maks. `250` item aktif (`capL1Window`) + `LruCache(200)` detail; L2 Room v8 + Firestore 100 MB di-revalidate via delta `updatedAt` (throttle 30s).
+   - `CacheEvictionWorker` (setiap 24 jam) **TIDAK PERNAH menghapus `finding_items`, `eobs_observations`, `audit_ledger_events`, maupun file foto di `filesDir/evidence_vault/`**. Worker hanya memangkas notifikasi dibaca > 30 hari dan folder legacy `filesDir/evidence/` (> 50 MB) sambil melindungi semua path foto aktif.
+4. **Rumus Skor Kepatuhan Tunggal**: `LsrRepository.calculateComplianceScore(yesCount, noCount)` menghitung `round((yes * 100.0) / (yes + no))` (`100` jika `yes + no == 0`). Nilai `NA` **tidak** dimasukkan ke penyebut maupun pembilang.
+5. **25-Second Mutation Lock**: Mutasi temuan lokal menandai kunci `${timestamp}_${ruleId}_${area}` di `pendingLocalMutations` selama 25 detik agar polling latar belakang dari GAS tidak menimpa perubahan optimistik (*state flicker*).
+6. **Full Retry Payload di `SyncWorker`**: Saat `SyncWorker` mengirim ulang `InspectionRecord` tertunda, daftar temuan terkait diambil ulang via `LsrDao.getFindingsByInspectionRecordId(recordId)`, dan seluruh `AuditLedgerEvent` yang belum sinkron (`isSynced = 0`) dikirim ke Firestore `audit_ledger` dan GAS `action=append_ledger` bertanda tangan HMAC.
+
+---
+
+## 4. Skema Data & Endpoint Kontrak
+
+### A. Room Database v8 (`AppDatabase.kt`, `LsrModel.kt`, `EObsModels.kt`)
+- `active_answers`: Draf jawaban survei LSR aktif.
+- `inspection_records`: Arsip audit LSR + kolom forensik (`capturedAt`, `gpsTime`, `serverReceivedAt`, `latitude`, `longitude`, `accuracyMeters`, `entryFlag`, `incidentDate`, `lateEntryReason`, `prevHash`, `recordHash`).
+- `finding_items`: Temuan deviasi K3 + lifecycle + SLA + kolom forensik & `photoSha256`.
+- `action_history_logs`: Jejak log tindakan & komentar per temuan.
+- `audit_ledger_events`: Buku besar kriptografi *append-only* (`sequenceIndex`, `recordId`, `module`, `eventType`, `lsrRuleId`, `category`, `status`, `actorId`, `capturedAt`, `gpsTime`, `serverReceivedAt`, `latitude`, `longitude`, `accuracyMeters`, `photoPath`, `photoSha256`, `prevHash`, `recordHash`, `entryFlag`, `incidentDate`, `lateEntryReason`, `encryptedPayload`, `hmacSignature`, `isSynced`).
+- `app_notifications`: Notifikasi & pengingat lintas pengguna.
+- `eobs_observations`: Cache observasi `e.Obs` terisolasi per `tenantKey` + kolom forensik & `photoSha256`.
+
+### B. Cloud Firestore (`firestore.rules` & `firestore.indexes.json`)
 | Path Koleksi | Fungsi | Kebijakan Akses |
 | :--- | :--- | :--- |
 | `users/{userId}` | Profil personil, `position`, `company`, `fcmToken`, `projectIds` | Read: authenticated; Create/Update: `request.auth.uid == userId` (`aiEnabled` immutable); Delete: `false`. |
@@ -55,52 +99,56 @@ flowchart TD
 | `projects/{projectId}/inspections/{inspectionId}` | Arsip hasil audit LSR per proyek | Read/Create/Update: `isProjectMember(projectId)`; Delete: `isProjectAdminOrLead(projectId)`. |
 | `projects/{projectId}/findings/{findingId}` | Temuan deviasi K3 + status lifecycle + SLA + evidence URL | Read/Create: `isProjectMember`; Update: `isProjectMember` + **SoD (`status != 'CLOSED' || isNotSelfPicClosure()`)**; Delete: `isProjectAdminOrLead`. |
 | `projects/{projectId}/findings/{findingId}/action_logs/{logId}` | Jejak audit permanen & komentar langsung | Read/Create: `isProjectMember`; Update/Delete: `false` (*append-only*). |
+| `projects/{projectId}/audit_ledger/{eventId}` | Ledger hash chain sinkron dari `SyncWorker` *(wajib tambah matcher append-only di `firestore.rules`)* | Append-only (`create` untuk member proyek, `update/delete: false`). |
 | `projects/{projectId}/notifications/{notificationId}` | Tugas PIC, chat, dan pengingat push lintas user | Read/Create: `isProjectMember`; Update: hanya field `isRead`; Delete: `false`. |
 | `system/config` | Global GAS Webhook URL & toggle sync | Read: `true` (non-PII agar Login Gate dapat bootstrap); Write: **`request.auth.token.admin == true`**. |
 | `system/ping` | Verifikasi konektivitas Firestore | Read/Write: authenticated (`keys().hasOnly(['ping', 'user'])`). |
 
-### B. Google Apps Script (`Code.gs` v3.2) & Google Sheets
+### C. Google Apps Script (`GoogleAppsScriptSnippet.kt` v4.0) & Google Sheets
 - **Sheet `LSR_Inspections`**: `Timestamp (ISO)`, `Timestamp (ms)`, `Inspection ID`, `Inspector Name`, `Company`, `Area / Location`, `Compliance Score (%)`, `LSR Categories`, `Total Rules`, `YES`, `NO`, `NA`, `Raw Answers JSON`.
 - **Sheet `LSR_Findings`**: `Timestamp (ISO)`, `Timestamp (ms)`, `Finding Key`, `Inspection ID`, `Inspector Name`, `Company`, `Area / Location`, `Rule ID`, `Category`, `Violation Question`, `Standard Reference`, `Severity`, `PIC Name`, `PIC Email`, `Observation Notes`, `Corrective Action`, `Status`, `Rating`, `Updated At (ms)`.
-- **Sheet `user`**: `name`, `email`, `role`, `company`, `password` (disimpan sebagai `sha256:...` saat registrasi dari app, **tidak pernah** dikembalikan pada `doGet`, dan **tidak ditimpa** oleh `upsertUserInSheet` untuk user yang sudah ada), `uid`, `created_at`, `updated_at`.
+- **Sheet `Audit_Ledger`** *(21 kolom append-only)*: `sequence_index`, `record_id`, `module`, `event_type`, `lsr_rule_id`, `category`, `status`, `actor_id`, `captured_at`, `gps_time`, `server_received_at`, `latitude`, `longitude`, `accuracy_meters`, `photo_sha256`, `prev_hash`, `record_hash`, `entry_flag`, `incident_date`, `late_entry_reason`, `hmac_signature`.
+- **Sheet `user`**: `name`, `email`, `role`, `company`, `password` (`sha256:...`), `uid`, `created_at`, `updated_at`.
 - **Endpoint Actions**:
-  - `doGet`: `ping`, `sync_all`, `users`, `setup`.
-  - `doPost`: `submit_inspection`, `update_finding`, `register_user`, `login_user`, `sync_user` / `upsert_user`, `setup`.
-- **Proteksi Token Opsional (`APP_API_TOKEN`)**: Jika Script Property `APP_API_TOKEN` diset di editor Apps Script, setiap request wajib menyertakan `?token=<secret>` (atau `data.appToken` pada POST).
+  - `doGet`: `ping` (`version: "4.0"`), `sync_all`, `users`, `setup`.
+  - `doPost`: `submit_inspection`, `update_finding`, `append_ledger`, `register_user`, `login_user`, `sync_user` / `upsert_user`, `setup`. Aksi `delete_*` ditolak dengan `code: "APPEND_ONLY_VIOLATION"`.
 
 ---
 
-## 4. Aturan Otorisasi & Keamanan Aplikasi
+## 5. Aturan Otorisasi & Keamanan Aplikasi
 
 ### Matriks RBAC & Segregation of Duties (SoD)
 | Aksi | Contractor / Field PIC | Specialist / Supervisor / Inspector | HSSE Operations Lead / Lead HSE Inspector / Admin | Self-Assigned PIC (pada temuan miliknya) |
 | :--- | :---: | :---: | :---: | :---: |
-| Membuat Inspeksi & Temuan | Ya | Ya | Ya | Ya |
-| Mengirim Bukti Perbaikan (`ACTION_SUBMITTED`) | Ya | Ya | Ya | Ya |
+| Membuat Inspeksi, Observasi e.Obs & Temuan | Ya (via CameraX + Verified GPS) | Ya (via CameraX + Verified GPS) | Ya (via CameraX + Verified GPS) | Ya |
+| Mengirim Bukti Perbaikan (`ACTION_SUBMITTED`) | Ya (via CameraX Vault) | Ya (via CameraX Vault) | Ya (via CameraX Vault) | Ya |
 | Menugaskan / Mengganti PIC | Tidak | Ya (bukan self-PIC) | Ya (bukan self-PIC) | **Ditolak (SoD)** |
 | Verifikasi, Rating & Tutup (`CLOSED`) | Tidak | Ya (bukan self-PIC) | Ya (bukan self-PIC) | **Ditolak (UI + Firestore Rules)** |
 | Membuka Kembali (`REOPENED`) | Tidak | Ya (bukan self-PIC) | Ya (bukan self-PIC) | **Ditolak (SoD)** |
-| Menghapus Temuan | Tidak | Tidak (Firestore) / Terbatas UI | Ya (`isProjectAdminOrLead`) | **Ditolak (SoD)** |
-| Ubah Link GAS & Publish `system/config` | Tidak | Tidak | Admin Password (SHA-256) + Lockout 5x/30s; Firestore tulis butuh `admin == true` | N/A |
+| Menghapus Temuan / Observasi / Ledger | **Dilarang (Append-Only)** | **Dilarang (Append-Only)** | **Dilarang (Append-Only)** | **Dilarang (Append-Only)** |
+| Audit Rantai Hash (`Verify Integrity`) | Ya (Read-Only Audit) | Ya (Read-Only Audit) | Ya (Read-Only Audit) | Ya (Read-Only Audit) |
+| Ubah Link HTTPS GAS & Publish `system/config` | Tidak | Tidak | Admin Password (SHA-256) + Lockout 5x/30s; Firestore tulis butuh `admin == true` | N/A |
 
 ### Checklist Pengamanan Klien & Ekspor
-- **Autentikasi Ketat**: Login lewat tab `Akun Terdaftar` hanya melakukan autofill email; verifikasi password tetap wajib melalui Firebase Auth atau GAS `login_user`.
+- **Zero Gallery / Zero Mock GPS / Zero Manual Date**: Semua celah spoofing telah dihapus di level UI, Manifest, dan Security layer.
+- **Autentikasi Ketat**: Login lewat tab `Akun Terdaftar` hanya melakukan autofill email; verifikasi password tetap wajib melalui Firebase Auth atau GAS `login_user` (plus 3 akun dummy demo eksplisit untuk testing lokal).
 - **Proteksi Brute-Force Menu Admin Database**: 5 kali percobaan gagal mengunci input selama **30 detik**.
 - **Anti-CSV Injection**: `ReportExporter.csvEscape` menyisipkan apostrof (`'`) di depan nilai berawalan `=`, `+`, `-`, `@`, `\t`, `\r`.
 - **Anti-Backup Secret**: `backup_rules.xml` & `data_extraction_rules.xml` mengecualikan `lsr_auth_prefs.xml` dan `lsr_prefs.xml`.
-- **Anti-Double Submit**: `LsrViewModel.submitReport()` dilindungi `_isSubmitting` beserta disable tombol dialog konfirmasi.
+- **Anti-Double Submit**: `LsrViewModel.submitReport()` dilindungi `_isSubmitting` dan live `LocationGuard` check pada `SubmitConfirmationDialog`.
 
 ---
 
-## 5. Next Roadmap & Known Tech Debt
+## 6. Next Roadmap & Known Tech Debt
 
-1. **Deployment Cloud Wajib Saat Rilis**:
-   - Deploy `Code.gs` v3.2 ke Google Apps Script (**New version**), jalankan `setupSheets()`, dan opsional set Script Property `APP_API_TOKEN`.
-   - Di Firebase Console (`lowerzakum-482af`): buat database Firestore `(default)` bila belum aktif, lalu deploy `firestore.rules` dan `firestore.indexes.json`.
-   - Berikan Firebase Custom Claim `{ "admin": true }` kepada akun Admin melalui Firebase Admin SDK jika ingin memanfaatkan sinkronisasi global `system/config` ke seluruh perangkat.
-2. **Penambahan `storage.rules` untuk Firebase Storage** *(Tech Debt)*:
-   - Saat ini repository belum menyertakan file `storage.rules`. Sebelum peluncuran produksi penuh, tambahkan aturan Firebase Storage untuk membatasi path `evidence/**` hanya bagi pengguna terautentikasi dengan batas ukuran file (mis. `<= 5 MB`) dan tipe `image/*`.
-3. **Isolasi PII `users/{userId}` untuk Skala Publik** *(Tech Debt)*:
-   - Saat ini `users` mengizinkan `allow read: if isAuthenticated()` untuk direktori pemilihan PIC. Jika proyek berkembang lintas organisasi/tenant, pisahkan koleksi publik ringan (`user_directory` tanpa data sensitif) dan batasi `users/{userId}` ke pemilik atau anggota proyek yang sama.
-4. **Instrumented & Roborazzi UI Verification**:
-   - Tambahkan instrumented test Compose untuk alur `LoginGateScreen` dan verifikasi dialog `SubmitConfirmationDialog` pada perangkat/emulator Android target.
+1. **Sinkronisasi `Code.gs` Root & Deploy GAS v4.0**:
+   - File [`GoogleAppsScriptSnippet.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/GoogleAppsScriptSnippet.kt) sudah memakai kode **v4.0** (`Audit_Ledger`, `append_ledger`, `APPEND_ONLY_VIOLATION`), sedangkan [`Code.gs`](file:///Users/rullyberiandi/StudioProjects/LSR/Code.gs) di root masih v3.2. Samakan `Code.gs` dengan `GoogleAppsScriptSnippet.CODE_GS`, jalankan `setupSheets()`, dan deploy **New version** di script.google.com.
+2. **Aktifkan Firestore `(default)` & Tambah Matcher `audit_ledger` di `firestore.rules`**:
+   - Di Firebase Console (`lowerzakum-482af`): aktifkan database Firestore `(default)` (saat ini di emulator mengembalikan `NOT_FOUND`), tambahkan rule `match /audit_ledger/{eventId}` (*append-only*: `allow create: if isProjectMember(projectId); allow update, delete: if false;`) pada `firestore.rules`, lalu deploy `firestore.rules` & `firestore.indexes.json`.
+   - Berikan Firebase Custom Claim `{ "admin": true }` kepada akun Admin untuk sinkronisasi global `system/config`.
+3. **Verifikasi HMAC Sisi Server & Penambahan `storage.rules`** *(Tech Debt)*:
+   - Pastikan Cloudflare Worker / GAS memverifikasi `X-Signature` & `X-Request-Timestamp` serta menolak replay/tampering.
+   - Tambahkan `storage.rules` untuk membatasi upload `evidence/**` hanya bagi pengguna terautentikasi dengan batas ukuran file & tipe `image/*`.
+4. **Pengujian Perangkat Fisik Nyata & Isolasi PII `users`**:
+   - Uji pada perangkat Android fisik nyata untuk memvalidasi kamera CameraX, GPS satelit asli vs Mock Location, serta StrongBox TEE Keystore (`SecurityVault`).
+   - Jika aplikasi berkembang lintas organisasi, pisahkan direktori PIC publik (`user_directory`) dari koleksi PII `users/{userId}`.

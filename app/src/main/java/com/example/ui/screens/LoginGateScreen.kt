@@ -40,7 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.*
-import com.example.ui.components.HseBrandLogo
+import com.example.ui.components.HseBrandBadge
+import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +52,8 @@ fun LoginGateScreen(
     errorMessage: String?,
     firestoreUsers: List<FirestoreUser>,
     firestoreProjects: List<FirestoreProject>,
+    projectSetupConfig: ProjectSetupConfig? = null,
+    onChangeProject: () -> Unit = {},
     onLogin: (email: String, pass: String) -> Unit,
     onRegister: (email: String, pass: String, name: String, company: String, role: String, cert: String) -> Unit,
     onResetPassword: (email: String) -> Unit,
@@ -90,6 +93,7 @@ fun LoginGateScreen(
     var showForgotDialog by remember { mutableStateOf(false) }
     var forgotEmail by remember { mutableStateOf("") }
     var showDatabaseSetupDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val isId = language == AppLanguage.ID
@@ -177,44 +181,70 @@ fun LoginGateScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HseBrandLogo(size = 72.dp)
+                HseBrandBadge(
+                    containerSize = 76.dp,
+                    logoSize = 50.dp
+                )
                 Text(
-                    text = if (isId) "HSSE Life-Saving Rules" else "HSSE Life-Saving Rules",
+                    text = "HSSE Tech • E.OBS & LSR",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Black,
                     color = Color.White,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (isId) "Sistem Pengawasan K3 Terpadu & Audit Lapangan" else "Integrated HSE Inspection & Field Audit System",
+                    text = if (isId) "Observasi Keselamatan & Audit Life-Saving Rules" else "Safety Observation & Life-Saving Rules Assurance",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.7f),
                     textAlign = TextAlign.Center
                 )
 
-                // Firestore sync status indicator
+                // Active Project & Backend Tier badge + Switch Project action
+                val tierStatusLabel = when (projectSetupConfig?.backendTier) {
+                    BackendTier.STARTER_GAS -> AppStrings.get("gs_tier_starter_short", language)
+                    BackendTier.GROWTH_CLOUDFLARE -> AppStrings.get("gs_tier_growth_short", language)
+                    BackendTier.ENTERPRISE_FIREBASE -> AppStrings.get("gs_tier_enterprise_short", language)
+                    null -> if (isGasEnabled) AppStrings.get("gs_tier_starter_short", language) else AppStrings.get("gs_tier_enterprise_short", language)
+                }
+                val projectBadgeText = if (projectSetupConfig != null && projectSetupConfig.projectCode.isNotBlank()) {
+                    "${projectSetupConfig.projectName.ifBlank { projectSetupConfig.projectCode }} (${projectSetupConfig.projectCode}) • $tierStatusLabel"
+                } else {
+                    tierStatusLabel
+                }
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    onClick = onChangeProject,
+                    shape = RoundedCornerShape(12.dp),
                     color = SafetyBlue.copy(alpha = 0.18f),
-                    border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.4f)),
-                    modifier = Modifier.padding(top = 4.dp)
+                    border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .testTag("btn_login_change_project")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(AmberGold)
+                                .background(DarkPrimary)
                         )
                         Text(
-                            text = "🔥 Terkoneksi Firestore (Koleksi 'users' & 'projects')",
-                            fontSize = 10.sp,
+                            text = projectBadgeText,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = AppStrings.get("gs_change_project", language),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DarkPrimary
                         )
                     }
                 }
@@ -242,7 +272,10 @@ fun LoginGateScreen(
                         Text(
                             text = if (isId) "Masuk" else "Sign In",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -258,11 +291,14 @@ fun LoginGateScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Default.PeopleAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.PeopleAlt, contentDescription = null, modifier = Modifier.size(13.dp))
                             Text(
-                                text = if (isId) "Akun Terdaftar (${firestoreUsers.size})" else "Registered (${firestoreUsers.size})",
+                                text = if (isId) "Akun (${firestoreUsers.size})" else "Accounts (${firestoreUsers.size})",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -278,7 +314,10 @@ fun LoginGateScreen(
                         Text(
                             text = if (isId) "Daftar" else "Sign Up",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 )
@@ -532,8 +571,14 @@ fun LoginGateScreen(
                                             tint = SafetyTeal,
                                             modifier = Modifier.size(36.dp)
                                         )
+                                        val emptyBackendTitle = when (projectSetupConfig?.backendTier) {
+                                            BackendTier.STARTER_GAS -> if (isId) "Mode Starter: Google Sheets (Code.gs)" else "Starter Mode: Google Sheets (Code.gs)"
+                                            BackendTier.GROWTH_CLOUDFLARE -> if (isId) "Mode Growth: Cloudflare SaaS" else "Growth Mode: Cloudflare SaaS"
+                                            BackendTier.ENTERPRISE_FIREBASE -> if (isId) "Terhubung ke Firebase (lowerzakum-482af)" else "Connected to Firebase (lowerzakum-482af)"
+                                            null -> if (isId) "Belum Ada Personil Terdaftar" else "No Registered Personnel Yet"
+                                        }
                                         Text(
-                                            text = if (isId) "Terhubung ke Firebase (lowerzakum-482af)" else "Connected to Firebase (lowerzakum-482af)",
+                                            text = emptyBackendTitle,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White,
@@ -867,18 +912,43 @@ fun LoginGateScreen(
                 }
             }
 
-            // Security Footnote
-            Text(
-                text = if (isId)
-                    "🔒 Sesuai Standar IOGP 459 & OSHA • Data Dienkripsi End-to-End dengan Firebase Security Rules"
-                else
-                    "🔒 Compliant with IOGP 459 & OSHA • End-to-End Encrypted via Firebase Security Rules",
-                fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.5f),
-                textAlign = TextAlign.Center,
-                lineHeight = 14.sp
-            )
+            // Security Footnote + Privacy Policy Link
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = if (isId)
+                        "🔒 Sesuai Standar IOGP 459 & OSHA • Data Dienkripsi End-to-End dengan Firebase Security Rules"
+                    else
+                        "🔒 Compliant with IOGP 459 & OSHA • End-to-End Encrypted via Firebase Security Rules",
+                    fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.5f),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 14.sp
+                )
+                TextButton(
+                    onClick = { showPrivacyDialog = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Icon(Icons.Outlined.PrivacyTip, contentDescription = null, tint = SafetyBlue, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = AppStrings.get("privacy_policy_title", language),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SafetyBlue
+                    )
+                }
+            }
         }
+    }
+
+    if (showPrivacyDialog) {
+        PrivacyPolicyDialog(
+            language = language,
+            onDismiss = { showPrivacyDialog = false }
+        )
     }
 
     if (showDatabaseSetupDialog) {

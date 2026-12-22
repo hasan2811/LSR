@@ -2,20 +2,25 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Geometric Balance Color Palette
-val GeometricBg = Color(0xFFF8F9FF)
-val GeometricPrimary = Color(0xFF0054AF)
+// HSSE Tech (e.Obs + LSR) Emerald & Clean Slate Palette
+val GeometricBg = Color(0xFFF8FAFC)
+val GeometricPrimary = Color(0xFF059669)
 val GeometricOnPrimary = Color(0xFFFFFFFF)
-val GeometricSecondaryContainer = Color(0xFFDDE1FF)
-val GeometricOnSecondaryContainer = Color(0xFF001453)
-val GeometricOutline = Color(0xFFC4C6D0)
-val GeometricOutlineVariant = Color(0xFFE1E2EC)
-val GeometricTextPrimary = Color(0xFF1B1B1F)
-val GeometricTextSecondary = Color(0xFF44474F)
-val GeometricTextMuted = Color(0xFF74777F)
+val GeometricSecondaryContainer = Color(0xFFD1FAE5)
+val GeometricOnSecondaryContainer = Color(0xFF064E3B)
+val GeometricOutline = Color(0xFFCBD5E1)
+val GeometricOutlineVariant = Color(0xFFE2E8F0)
+val GeometricTextPrimary = Color(0xFF1E293B)
+val GeometricTextSecondary = Color(0xFF475569)
+val GeometricTextMuted = Color(0xFF64748B)
 
-// Executive Safety & HSE Colors
-val SafetyBlue = Color(0xFF0054AF)
+// Brand & Semantic HSE Colors
+val BrandEmerald = Color(0xFF059669)
+val BrandEmeraldLight = Color(0xFFECFDF5)
+val BrandEmeraldBorder = Color(0xFFD1FAE5)
+val BrandCharcoal = Color(0xFF262626)
+
+val SafetyBlue = Color(0xFF059669) // Primary HSSE Tech Emerald accent
 val SafetyTeal = Color(0xFF0D9488)
 val DangerRed = Color(0xFFDC2626)
 val AmberGold = Color(0xFFD97706)
@@ -29,10 +34,10 @@ val CriticalDot = Color(0xFFBA1A1A)
 val GeometricError = Color(0xFFBA1A1A)
 
 // Standard (Non-Critical) Badges
-val StandardBg = Color(0xFFE8F0FF)
-val StandardText = Color(0xFF004494)
+val StandardBg = Color(0xFFECFDF5)
+val StandardText = Color(0xFF065F46)
 
-// Dark Scheme overrides (High-Contrast Obsidian Slate)
+// Dark Scheme overrides (High-Contrast Obsidian Slate + Emerald)
 val DarkBg = Color(0xFF0B0F17)
 val DarkSurface = Color(0xFF131924)
 val DarkSurfaceVariant = Color(0xFF1E293B)
@@ -40,6 +45,6 @@ val DarkOnSurface = Color(0xFFF8FAFC)
 val DarkOnSurfaceVariant = Color(0xFFCBD5E1)
 val DarkOutline = Color(0xFF334155)
 val DarkOutlineVariant = Color(0xFF1E293B)
-val DarkPrimary = Color(0xFF93C5FD)
-val DarkSecondaryContainer = Color(0xFF1E3A5F)
-val DarkOnSecondaryContainer = Color(0xFFE0F2FE)
+val DarkPrimary = Color(0xFF34D399)
+val DarkSecondaryContainer = Color(0xFF064E3B)
+val DarkOnSecondaryContainer = Color(0xFFD1FAE5)

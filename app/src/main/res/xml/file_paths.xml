@@ -3,4 +3,5 @@
     <cache-path name="exports" path="exports/" />
     <cache-path name="camera_temp" path="camera_temp/" />
     <files-path name="evidence" path="evidence/" />
+    <files-path name="evidence_vault" path="evidence_vault/" />
 </paths>

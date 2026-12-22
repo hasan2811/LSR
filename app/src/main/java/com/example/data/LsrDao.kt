@@ -62,8 +62,8 @@ interface LsrDao {
     @Query("SELECT * FROM inspection_records WHERE isSynced = 0 ORDER BY timestamp ASC")
     suspend fun getUnsyncedRecords(): List<InspectionRecord>
 
-    @Query("UPDATE inspection_records SET isSynced = 1 WHERE id = :id")
-    suspend fun markRecordSynced(id: Int)
+    @Query("UPDATE inspection_records SET isSynced = 1, serverReceivedAt = CASE WHEN :serverReceivedAt > 0 THEN :serverReceivedAt ELSE serverReceivedAt END WHERE id = :id")
+    suspend fun markRecordSynced(id: Int, serverReceivedAt: Long = 0L)
 
     @Query("SELECT * FROM inspection_records WHERE timestamp = :timestamp AND inspectorName = :inspectorName AND area = :area LIMIT 1")
     suspend fun findInspectionBySignature(timestamp: Long, inspectorName: String, area: String): InspectionRecord?
@@ -90,11 +90,11 @@ interface LsrDao {
     @Query("SELECT * FROM finding_items WHERE isSynced = 0 ORDER BY timestamp ASC")
     suspend fun getUnsyncedFindings(): List<FindingItem>
 
-    @Query("UPDATE finding_items SET isSynced = 1 WHERE id = :id")
-    suspend fun markFindingSynced(id: Int)
+    @Query("UPDATE finding_items SET isSynced = 1, serverReceivedAt = CASE WHEN :serverReceivedAt > 0 THEN :serverReceivedAt ELSE serverReceivedAt END WHERE id = :id")
+    suspend fun markFindingSynced(id: Int, serverReceivedAt: Long = 0L)
 
-    @Query("UPDATE finding_items SET evidencePhotoUri = :localUri, evidencePhotoUrl = :remoteUrl, isSynced = 0 WHERE id = :id")
-    suspend fun updateFindingEvidencePhoto(id: Int, localUri: String, remoteUrl: String)
+    @Query("UPDATE finding_items SET evidencePhotoUri = :localUri, evidencePhotoUrl = :remoteUrl, photoSha256 = :photoSha256, isSynced = 0 WHERE id = :id")
+    suspend fun updateFindingEvidencePhoto(id: Int, localUri: String, remoteUrl: String, photoSha256: String = "")
 
     @Query("SELECT * FROM finding_items WHERE timestamp = :timestamp AND ruleId = :ruleId AND area = :area LIMIT 1")
     suspend fun findFindingBySignature(timestamp: Long, ruleId: String, area: String): FindingItem?
@@ -153,24 +153,11 @@ interface LsrDao {
     @Query("SELECT * FROM finding_items WHERE remoteDocId = :remoteDocId LIMIT 1")
     suspend fun findFindingByRemoteDocId(remoteDocId: String): FindingItem?
 
-    @Query("SELECT evidencePhotoUri FROM finding_items WHERE evidencePhotoUri != '' AND (isSynced = 0 OR UPPER(status) != 'CLOSED')")
+    @Query("SELECT evidencePhotoUri FROM finding_items WHERE evidencePhotoUri != ''")
     suspend fun getProtectedEvidencePhotoPaths(): List<String>
 
-    @Query("DELETE FROM finding_items WHERE isSynced = 1 AND UPPER(status) = 'CLOSED' AND cachedAt < :cutoffTimestamp")
-    suspend fun evictExpiredClosedFindings(cutoffTimestamp: Long): Int
-
-    @Query(
-        """
-        DELETE FROM finding_items
-        WHERE id IN (
-            SELECT id FROM finding_items
-            WHERE isSynced = 1 AND UPPER(status) = 'CLOSED'
-            ORDER BY timestamp DESC
-            LIMIT -1 OFFSET :maxRetainedCount
-        )
-        """
-    )
-    suspend fun trimSyncedClosedFindingsToMaxCount(maxRetainedCount: Int): Int
+    @Query("UPDATE finding_items SET serverReceivedAt = :serverReceivedAt WHERE id = :id")
+    suspend fun updateFindingServerReceipt(id: Int, serverReceivedAt: Long)
 
     @Query("""
         UPDATE finding_items 
@@ -227,8 +214,27 @@ interface LsrDao {
     """)
     suspend fun reopenFinding(id: Int, reopenReason: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("DELETE FROM finding_items WHERE id = :id")
-    suspend fun deleteFinding(id: Int)
+    // Append-Only Immutable Audit Ledger (No UPDATE of hashes, No DELETE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun appendAuditLedgerEvent(event: AuditLedgerEvent): Long
+
+    @Query("SELECT * FROM audit_ledger_events ORDER BY sequenceIndex ASC")
+    fun getAuditLedgerFlow(): Flow<List<AuditLedgerEvent>>
+
+    @Query("SELECT * FROM audit_ledger_events ORDER BY sequenceIndex ASC")
+    suspend fun getAllAuditLedgerEvents(): List<AuditLedgerEvent>
+
+    @Query("SELECT * FROM audit_ledger_events ORDER BY sequenceIndex DESC LIMIT 1")
+    suspend fun getLatestAuditLedgerEvent(): AuditLedgerEvent?
+
+    @Query("SELECT * FROM audit_ledger_events WHERE isSynced = 0 ORDER BY sequenceIndex ASC")
+    suspend fun getUnsyncedAuditLedgerEvents(): List<AuditLedgerEvent>
+
+    @Query("UPDATE audit_ledger_events SET isSynced = 1, serverReceivedAt = CASE WHEN :serverReceivedAt > 0 THEN :serverReceivedAt ELSE serverReceivedAt END WHERE sequenceIndex = :sequenceIndex")
+    suspend fun markAuditLedgerSynced(sequenceIndex: Long, serverReceivedAt: Long)
+
+    @Query("SELECT photoPath FROM audit_ledger_events WHERE photoPath != ''")
+    suspend fun getProtectedVaultPhotoPaths(): List<String>
 
     // Action History Logs
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -290,5 +296,24 @@ interface LsrDao {
 
     @Query("DELETE FROM app_notifications")
     suspend fun clearNotifications()
+
+    // e.Obs Observations (Dual-Gateway Cache + Offline Outbox)
+    @Query("SELECT * FROM eobs_observations WHERE tenantKey = :tenantKey ORDER BY updatedAt DESC")
+    fun getEObsObservationsFlow(tenantKey: String): Flow<List<EObsObservationEntity>>
+
+    @Query("SELECT * FROM eobs_observations WHERE tenantKey = :tenantKey AND isSynced = 0 ORDER BY updatedAt ASC")
+    suspend fun getUnsyncedEObsObservations(tenantKey: String): List<EObsObservationEntity>
+
+    @Query("SELECT COUNT(*) FROM eobs_observations WHERE tenantKey = :tenantKey AND isSynced = 0")
+    fun getUnsyncedEObsCountFlow(tenantKey: String): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEObsObservations(items: List<EObsObservationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEObsObservation(item: EObsObservationEntity)
+
+    @Query("UPDATE eobs_observations SET serverReceivedAt = :serverReceivedAt, isSynced = 1 WHERE tenantKey = :tenantKey AND observationId = :observationId")
+    suspend fun markEObsObservationSynced(tenantKey: String, observationId: String, serverReceivedAt: Long)
 }
 

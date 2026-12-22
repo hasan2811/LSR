@@ -248,9 +248,13 @@ fun ActivityFilterBottomSheet(
     availableCompanies: List<String>,
     availableLocations: List<String>,
     onApply: (ActivityFilterCriteria) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    searchQuery: String = "",
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    searchPlaceholder: String = AppStrings.get("feed_search_placeholder", language)
 ) {
     var draft by remember(currentCriteria) { mutableStateOf(currentCriteria) }
+    var draftSearch by remember(searchQuery) { mutableStateOf(searchQuery) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -314,6 +318,25 @@ fun ActivityFilterBottomSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (onSearchQueryChange != null) {
+                    OutlinedTextField(
+                        value = draftSearch,
+                        onValueChange = { draftSearch = it },
+                        placeholder = { Text(searchPlaceholder, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (draftSearch.isNotEmpty()) {
+                                IconButton(onClick = { draftSearch = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // 1. Date Range
                 FilterSectionBlock(title = AppStrings.get("filter_date_label", language), icon = Icons.Default.DateRange) {
                     FlowRow(
@@ -444,7 +467,10 @@ fun ActivityFilterBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = { draft = ActivityFilterCriteria() },
+                    onClick = {
+                        draft = ActivityFilterCriteria()
+                        draftSearch = ""
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),
@@ -457,6 +483,7 @@ fun ActivityFilterBottomSheet(
                 }
                 Button(
                     onClick = {
+                        onSearchQueryChange?.invoke(draftSearch)
                         onApply(draft)
                         onDismiss()
                     },

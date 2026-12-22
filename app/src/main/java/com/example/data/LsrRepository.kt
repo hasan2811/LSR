@@ -1,7 +1,12 @@
 package com.example.data
 
+import android.util.Base64
 import android.util.Log
 import android.util.LruCache
+import com.example.security.AntiTamperCrypto
+import com.example.security.LocationCheckResult
+import com.example.security.SecurityNetworkClient
+import com.example.security.SecurityVault
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -13,12 +18,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
@@ -35,6 +38,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
     val totalNotificationsCountFlow: Flow<Int> = lsrDao.getTotalNotificationsCountFlow()
     val unreadNotificationsCountFlow: Flow<Int> = lsrDao.getUnreadNotificationsCountFlow()
     val allActionLogsFlow: Flow<List<ActionHistoryLog>> = lsrDao.getAllActionLogsFlow()
+    val auditLedgerFlow: Flow<List<AuditLedgerEvent>> = lsrDao.getAuditLedgerFlow()
 
     val pendingSyncCountFlow: Flow<Int> = combine(
         lsrDao.getPendingSyncRecordsCountFlow(),
@@ -52,12 +56,10 @@ class LsrRepository(private val lsrDao: LsrDao) {
 
     fun getActionLogsFlow(findingId: Int): Flow<List<ActionHistoryLog>> = lsrDao.getActionLogsFlow(findingId)
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    suspend fun getAllAuditLedgerEvents(): List<AuditLedgerEvent> =
+        withContext(Dispatchers.IO) { lsrDao.getAllAuditLedgerEvents() }
+
+    private val okHttpClient get() = SecurityNetworkClient.okHttpClient
 
     // 25-second optimistic mutation lock so background polling never overwrites fresh local writes
     private val pendingLocalMutations = ConcurrentHashMap<String, Long>()
@@ -457,14 +459,30 @@ class LsrRepository(private val lsrDao: LsrDao) {
         picRole: String,
         actorName: String,
         actorEmail: String = "",
-        actorRole: String = "Inspector"
+        actorRole: String = "Inspector",
+        locationFix: LocationCheckResult.VerifiedFix? = null
     ) {
         withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
+            val now = locationFix?.capturedAt ?: System.currentTimeMillis()
+            val gpsTime = locationFix?.gpsTime ?: now
+            val lat = locationFix?.latitude ?: 0.0
+            val lng = locationFix?.longitude ?: 0.0
+            val acc = locationFix?.accuracyMeters ?: 0f
             val existing = lsrDao.getFindingById(findingId) ?: return@withContext
             markLocalFindingMutation(existing.timestamp, existing.ruleId, existing.area, now)
 
             lsrDao.assignFindingPic(findingId, picName, picEmail, picRole, now)
+            appendLsrLifecycleLedger(
+                finding = existing,
+                eventType = "FINDING_ASSIGNED",
+                newStatus = "OPEN",
+                actorId = actorName,
+                capturedAt = now,
+                gpsTime = gpsTime,
+                lat = lat,
+                lng = lng,
+                acc = acc
+            )
 
             // Record Action History Log
             val log = ActionHistoryLog(
@@ -502,14 +520,30 @@ class LsrRepository(private val lsrDao: LsrDao) {
         evidenceNotes: String,
         submittedBy: String,
         submittedByEmail: String = "",
-        actorRole: String = "PIC / Field Team"
+        actorRole: String = "PIC / Field Team",
+        locationFix: LocationCheckResult.VerifiedFix? = null
     ) {
         withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
+            val now = locationFix?.capturedAt ?: System.currentTimeMillis()
+            val gpsTime = locationFix?.gpsTime ?: now
+            val lat = locationFix?.latitude ?: 0.0
+            val lng = locationFix?.longitude ?: 0.0
+            val acc = locationFix?.accuracyMeters ?: 0f
             val existing = lsrDao.getFindingById(findingId) ?: return@withContext
             markLocalFindingMutation(existing.timestamp, existing.ruleId, existing.area, now)
 
             lsrDao.submitPicAction(findingId, correctiveAction, evidenceNotes, submittedBy, now)
+            appendLsrLifecycleLedger(
+                finding = existing,
+                eventType = "ACTION_SUBMITTED",
+                newStatus = "ACTION_SUBMITTED",
+                actorId = submittedBy,
+                capturedAt = now,
+                gpsTime = gpsTime,
+                lat = lat,
+                lng = lng,
+                acc = acc
+            )
 
             // Record Action History Log
             val log = ActionHistoryLog(
@@ -547,14 +581,30 @@ class LsrRepository(private val lsrDao: LsrDao) {
         verifiedByEmail: String = "",
         rating: Int,
         comment: String,
-        actorRole: String = "Lead Auditor / HSE Inspector"
+        actorRole: String = "Lead Auditor / HSE Inspector",
+        locationFix: LocationCheckResult.VerifiedFix? = null
     ) {
         withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
+            val now = locationFix?.capturedAt ?: System.currentTimeMillis()
+            val gpsTime = locationFix?.gpsTime ?: now
+            val lat = locationFix?.latitude ?: 0.0
+            val lng = locationFix?.longitude ?: 0.0
+            val acc = locationFix?.accuracyMeters ?: 0f
             val existing = lsrDao.getFindingById(findingId) ?: return@withContext
             markLocalFindingMutation(existing.timestamp, existing.ruleId, existing.area, now)
 
             lsrDao.verifyAndCloseFinding(findingId, verifiedBy, now, rating, comment)
+            appendLsrLifecycleLedger(
+                finding = existing,
+                eventType = "VERIFIED_AND_CLOSED",
+                newStatus = "CLOSED",
+                actorId = verifiedBy,
+                capturedAt = now,
+                gpsTime = gpsTime,
+                lat = lat,
+                lng = lng,
+                acc = acc
+            )
 
             // Record Action History Log
             val log = ActionHistoryLog(
@@ -592,14 +642,30 @@ class LsrRepository(private val lsrDao: LsrDao) {
         reopenReason: String,
         actorName: String,
         actorEmail: String = "",
-        actorRole: String = "Lead Auditor / HSE Inspector"
+        actorRole: String = "Lead Auditor / HSE Inspector",
+        locationFix: LocationCheckResult.VerifiedFix? = null
     ) {
         withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
+            val now = locationFix?.capturedAt ?: System.currentTimeMillis()
+            val gpsTime = locationFix?.gpsTime ?: now
+            val lat = locationFix?.latitude ?: 0.0
+            val lng = locationFix?.longitude ?: 0.0
+            val acc = locationFix?.accuracyMeters ?: 0f
             val existing = lsrDao.getFindingById(findingId) ?: return@withContext
             markLocalFindingMutation(existing.timestamp, existing.ruleId, existing.area, now)
 
             lsrDao.reopenFinding(findingId, reopenReason)
+            appendLsrLifecycleLedger(
+                finding = existing,
+                eventType = "REOPENED_BY_INSPECTOR",
+                newStatus = "REOPENED",
+                actorId = actorName,
+                capturedAt = now,
+                gpsTime = gpsTime,
+                lat = lat,
+                lng = lng,
+                acc = acc
+            )
 
             // Record Action History Log
             val log = ActionHistoryLog(
@@ -656,10 +722,103 @@ class LsrRepository(private val lsrDao: LsrDao) {
         }
     }
 
-    suspend fun attachFindingEvidencePhoto(findingId: Int, localPath: String, remoteUrl: String = "") {
+    suspend fun attachFindingEvidencePhoto(
+        findingId: Int,
+        captured: CapturedEvidenceResult,
+        remoteUrl: String = "",
+        actorName: String = "Field User"
+    ) {
         withContext(Dispatchers.IO) {
-            lsrDao.updateFindingEvidencePhoto(findingId, localPath, remoteUrl)
+            val existing = lsrDao.getFindingById(findingId) ?: return@withContext
+            lsrDao.updateFindingEvidencePhoto(
+                id = findingId,
+                localUri = captured.file.absolutePath,
+                remoteUrl = remoteUrl,
+                photoSha256 = captured.photoSha256
+            )
+            appendLsrLifecycleLedger(
+                finding = existing.copy(
+                    evidencePhotoUri = captured.file.absolutePath,
+                    photoSha256 = captured.photoSha256
+                ),
+                eventType = "EVIDENCE_PHOTO_CAPTURED",
+                newStatus = existing.status,
+                actorId = actorName,
+                capturedAt = captured.capturedAt,
+                gpsTime = captured.gpsTime,
+                lat = captured.latitude,
+                lng = captured.longitude,
+                acc = captured.accuracyMeters
+            )
         }
+    }
+
+    private suspend fun appendLsrLifecycleLedger(
+        finding: FindingItem,
+        eventType: String,
+        newStatus: String,
+        actorId: String,
+        capturedAt: Long,
+        gpsTime: Long,
+        lat: Double,
+        lng: Double,
+        acc: Float
+    ): Long {
+        val prevHash = lsrDao.getLatestAuditLedgerEvent()?.recordHash ?: AntiTamperCrypto.GENESIS_HASH
+        val photoHash = finding.photoSha256.ifBlank { AntiTamperCrypto.EMPTY_PHOTO_HASH }
+        val recordId = "LSR-${finding.id}-${finding.ruleId}"
+        val canonical = AntiTamperCrypto.buildLsrCanonicalString(
+            recordId = recordId,
+            lsrRuleId = finding.ruleId,
+            checkResult = newStatus,
+            inspectorId = actorId,
+            capturedAt = capturedAt,
+            gpsTime = gpsTime,
+            lat = lat,
+            lng = lng,
+            accuracyMeters = acc,
+            photoSha256 = photoHash,
+            prevHash = prevHash
+        )
+        val recordHash = AntiTamperCrypto.sha256Hex(canonical)
+        val hmacSig = SecurityNetworkClient.computeRequestSignature(recordHash, capturedAt)
+        val encryptedPayload = SecurityVault.encrypt(
+            JSONObject().apply {
+                put("findingId", finding.id)
+                put("ruleId", finding.ruleId)
+                put("eventType", eventType)
+                put("status", newStatus)
+                put("actorId", actorId)
+                put("recordHash", recordHash)
+            }.toString()
+        )
+        return lsrDao.appendAuditLedgerEvent(
+            AuditLedgerEvent(
+                recordId = recordId,
+                module = "LSR",
+                eventType = eventType,
+                lsrRuleId = finding.ruleId,
+                category = finding.category,
+                status = newStatus,
+                actorId = actorId,
+                capturedAt = capturedAt,
+                gpsTime = gpsTime,
+                serverReceivedAt = 0L,
+                latitude = lat,
+                longitude = lng,
+                accuracyMeters = acc,
+                photoPath = finding.evidencePhotoUri,
+                photoSha256 = photoHash,
+                prevHash = prevHash,
+                recordHash = recordHash,
+                entryFlag = finding.entryFlag.ifBlank { "ON_TIME" },
+                incidentDate = finding.incidentDate,
+                lateEntryReason = finding.lateEntryReason,
+                encryptedPayload = encryptedPayload,
+                hmacSignature = hmacSig,
+                isSynced = false
+            )
+        )
     }
 
     suspend fun sendFindingCommentOrReminder(
@@ -803,18 +962,12 @@ class LsrRepository(private val lsrDao: LsrDao) {
         }
     }
 
-    suspend fun deleteFinding(id: Int) {
-        withContext(Dispatchers.IO) {
-            lsrDao.deleteFinding(id)
-        }
-    }
-
     /**
      * Submits the completed inspection to:
-     * 1. Room Local Database (InspectionRecord & FindingItem for every NO response)
+     * 1. Room Local Database (InspectionRecord & FindingItem + Append-Only Hash-Chained AuditLedgerEvent)
      * 2. Cloud Firestore (Native SDK with offline support & authenticated user)
-     * 3. Google Apps Script Web App (if enabled & configured)
-     * 4. Firebase Realtime Database (with Auth token if logged in)
+     * 3. Google Apps Script Web App (HTTPS TLS 1.3 + X-Signature HMAC)
+     * 4. Firebase Realtime Database (HTTPS TLS 1.3 + Auth token)
      */
     suspend fun submitInspection(
         inspectorName: String,
@@ -831,17 +984,27 @@ class LsrRepository(private val lsrDao: LsrDao) {
         projectId: String = "",
         company: String = "",
         notifPicAlerts: Boolean = true,
-        notifCriticalAlerts: Boolean = true
+        notifCriticalAlerts: Boolean = true,
+        locationFix: LocationCheckResult.VerifiedFix,
+        entryFlag: String = "ON_TIME",
+        incidentDate: String = "",
+        lateEntryReason: String = ""
     ): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
+                val normalizedFlag = if (entryFlag == "LATE_ENTRY") "LATE_ENTRY" else "ON_TIME"
+                if (normalizedFlag == "LATE_ENTRY" && (incidentDate.isBlank() || lateEntryReason.isBlank())) {
+                    return@withContext Result.failure(IllegalArgumentException("Tanggal kejadian & alasan wajib diisi untuk mode LATE ENTRY."))
+                }
+
                 val answeredItems = activeAnswers.filter { it.answer != "UNANSWERED" }
                 val yesCount = answeredItems.count { it.answer == "YES" }
                 val noCount = answeredItems.count { it.answer == "NO" }
                 val naCount = answeredItems.count { it.answer == "NA" }
                 val score = calculateComplianceScore(yesCount, noCount)
 
-                val now = System.currentTimeMillis()
+                val now = locationFix.capturedAt
+                val gpsTime = locationFix.gpsTime
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
                 val formattedDate = dateFormat.format(Date(now))
 
@@ -865,6 +1028,22 @@ class LsrRepository(private val lsrDao: LsrDao) {
                 localRootJson.put("applicableModules", modulesArray)
                 localRootJson.put("answers", localAnswersJson)
 
+                var latestChainHash = lsrDao.getLatestAuditLedgerEvent()?.recordHash ?: AntiTamperCrypto.GENESIS_HASH
+                val inspectionCanonical = AntiTamperCrypto.buildLsrCanonicalString(
+                    recordId = "LSR-AUDIT-$now",
+                    lsrRuleId = resolvedCategories.ifBlank { "LSR-AUDIT" },
+                    checkResult = "SCORE_$score",
+                    inspectorId = inspectorName,
+                    capturedAt = now,
+                    gpsTime = gpsTime,
+                    lat = locationFix.latitude,
+                    lng = locationFix.longitude,
+                    accuracyMeters = locationFix.accuracyMeters,
+                    photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                    prevHash = latestChainHash
+                )
+                val inspectionRecordHash = AntiTamperCrypto.sha256Hex(inspectionCanonical)
+
                 // Insert inspection record locally
                 val record = InspectionRecord(
                     inspectorName = inspectorName,
@@ -875,9 +1054,46 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     isSynced = false,
                     projectId = projectId,
                     company = company,
-                    lsrCategories = resolvedCategories
+                    lsrCategories = resolvedCategories,
+                    capturedAt = now,
+                    gpsTime = gpsTime,
+                    latitude = locationFix.latitude,
+                    longitude = locationFix.longitude,
+                    accuracyMeters = locationFix.accuracyMeters,
+                    entryFlag = normalizedFlag,
+                    incidentDate = if (normalizedFlag == "LATE_ENTRY") incidentDate.trim() else "",
+                    lateEntryReason = if (normalizedFlag == "LATE_ENTRY") lateEntryReason.trim() else "",
+                    prevHash = latestChainHash,
+                    recordHash = inspectionRecordHash
                 )
                 val recordId = lsrDao.insertInspectionRecord(record).toInt()
+                val inspectionLedgerSeq = lsrDao.appendAuditLedgerEvent(
+                    AuditLedgerEvent(
+                        recordId = "LSR-AUDIT-$recordId",
+                        module = "LSR",
+                        eventType = "INSPECTION_SUBMITTED",
+                        lsrRuleId = resolvedCategories.ifBlank { "LSR-AUDIT" },
+                        category = resolvedCategories,
+                        status = "SCORE_$score",
+                        actorId = inspectorName,
+                        capturedAt = now,
+                        gpsTime = gpsTime,
+                        latitude = locationFix.latitude,
+                        longitude = locationFix.longitude,
+                        accuracyMeters = locationFix.accuracyMeters,
+                        photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                        prevHash = latestChainHash,
+                        recordHash = inspectionRecordHash,
+                        entryFlag = normalizedFlag,
+                        incidentDate = record.incidentDate,
+                        lateEntryReason = record.lateEntryReason,
+                        encryptedPayload = SecurityVault.encrypt(localRootJson.toString()),
+                        hmacSignature = SecurityNetworkClient.computeRequestSignature(inspectionRecordHash, now),
+                        isSynced = false
+                    )
+                )
+                latestChainHash = inspectionRecordHash
+                val appendedSeqs = mutableListOf(inspectionLedgerSeq)
 
                 // Extract all Non-Compliant ("NO") items as dedicated Findings
                 val newFindings = mutableListOf<FindingItem>()
@@ -895,6 +1111,24 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     val picName = if (hasAssignedPic) ans.assignedPicName else "Unassigned / HSE Field Team"
                     val picEmail = ans.assignedPicEmail
                     val picRole = if (hasAssignedPic) ans.assignedPicRole else "PIC"
+
+                    val findingPrevHash = latestChainHash
+                    val findingHash = AntiTamperCrypto.sha256Hex(
+                        AntiTamperCrypto.buildLsrCanonicalString(
+                            recordId = "LSR-$recordId-$ruleId",
+                            lsrRuleId = ruleId,
+                            checkResult = "NON_COMPLIANT",
+                            inspectorId = inspectorName,
+                            capturedAt = now,
+                            gpsTime = gpsTime,
+                            lat = locationFix.latitude,
+                            lng = locationFix.longitude,
+                            accuracyMeters = locationFix.accuracyMeters,
+                            photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                            prevHash = findingPrevHash
+                        )
+                    )
+                    latestChainHash = findingHash
 
                     val finding = FindingItem(
                         inspectionRecordId = recordId,
@@ -917,11 +1151,56 @@ class LsrRepository(private val lsrDao: LsrDao) {
                         timestamp = now,
                         isSynced = false,
                         projectId = projectId,
-                        company = company
+                        company = company,
+                        capturedAt = now,
+                        gpsTime = gpsTime,
+                        latitude = locationFix.latitude,
+                        longitude = locationFix.longitude,
+                        accuracyMeters = locationFix.accuracyMeters,
+                        photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                        prevHash = findingPrevHash,
+                        recordHash = findingHash,
+                        entryFlag = normalizedFlag,
+                        incidentDate = record.incidentDate,
+                        lateEntryReason = record.lateEntryReason
                     )
                     val insertedFindingId = lsrDao.insertFinding(finding).toInt()
                     val persistedFinding = finding.copy(id = insertedFindingId)
                     newFindings.add(persistedFinding)
+                    appendedSeqs.add(
+                        lsrDao.appendAuditLedgerEvent(
+                            AuditLedgerEvent(
+                                recordId = "LSR-$insertedFindingId-$ruleId",
+                                module = "LSR",
+                                eventType = "FINDING_CREATED",
+                                lsrRuleId = ruleId,
+                                category = category,
+                                status = "OPEN",
+                                actorId = inspectorName,
+                                capturedAt = now,
+                                gpsTime = gpsTime,
+                                latitude = locationFix.latitude,
+                                longitude = locationFix.longitude,
+                                accuracyMeters = locationFix.accuracyMeters,
+                                photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                                prevHash = findingPrevHash,
+                                recordHash = findingHash,
+                                entryFlag = normalizedFlag,
+                                incidentDate = record.incidentDate,
+                                lateEntryReason = record.lateEntryReason,
+                                encryptedPayload = SecurityVault.encrypt(
+                                    JSONObject().apply {
+                                        put("findingId", insertedFindingId)
+                                        put("ruleId", ruleId)
+                                        put("notes", ans.notes)
+                                        put("recordHash", findingHash)
+                                    }.toString()
+                                ),
+                                hmacSignature = SecurityNetworkClient.computeRequestSignature(findingHash, now),
+                                isSynced = false
+                            )
+                        )
+                    )
 
                     initialLogs.add(
                         ActionHistoryLog(
@@ -1079,19 +1358,27 @@ class LsrRepository(private val lsrDao: LsrDao) {
                 var gasSuccess = false
                 var firebaseSuccess = false
 
-                // 1. Google Apps Script Webhook Sync
-                if (isGasSyncEnabled && scriptUrl.isNotBlank() && (scriptUrl.startsWith("http://") || scriptUrl.startsWith("https://"))) {
+                // 1. Google Apps Script Webhook Sync (HTTPS TLS 1.3 + X-Signature)
+                var serverReceipt = 0L
+                if (isGasSyncEnabled && SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
                     try {
-                        val mediaType = "application/json; charset=utf-8".toMediaType()
-                        val requestBody = payload.toString().toRequestBody(mediaType)
-                        val request = Request.Builder()
-                            .url(scriptUrl)
-                            .post(requestBody)
-                            .build()
+                        payload.put("capturedAt", now)
+                        payload.put("gpsTime", gpsTime)
+                        payload.put("latitude", locationFix.latitude)
+                        payload.put("longitude", locationFix.longitude)
+                        payload.put("accuracyMeters", locationFix.accuracyMeters)
+                        payload.put("entryFlag", normalizedFlag)
+                        payload.put("incidentDate", record.incidentDate)
+                        payload.put("lateEntryReason", record.lateEntryReason)
+                        payload.put("prevHash", record.prevHash)
+                        payload.put("recordHash", record.recordHash)
+                        val request = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
 
                         okHttpClient.newCall(request).execute().use { response ->
+                            val raw = response.body?.string().orEmpty()
                             if (response.isSuccessful) {
                                 gasSuccess = true
+                                serverReceipt = runCatching { JSONObject(raw).optLong("serverTime", 0L) }.getOrDefault(0L)
                                 Log.d("LsrRepository", "Successfully synced with Google Apps Script Webhook")
                             } else {
                                 Log.e("LsrRepository", "GAS sync returned code ${response.code}")
@@ -1118,6 +1405,16 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             "userEmail" to userEmail,
                             "area" to area,
                             "timestamp" to now,
+                            "capturedAt" to now,
+                            "gpsTime" to gpsTime,
+                            "latitude" to locationFix.latitude,
+                            "longitude" to locationFix.longitude,
+                            "accuracyMeters" to locationFix.accuracyMeters,
+                            "entryFlag" to normalizedFlag,
+                            "incidentDate" to record.incidentDate,
+                            "lateEntryReason" to record.lateEntryReason,
+                            "prevHash" to record.prevHash,
+                            "recordHash" to record.recordHash,
                             "updatedAt" to now,
                             "dateFormatted" to formattedDate,
                             "score" to score,
@@ -1138,6 +1435,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             .set(firestoreDoc, SetOptions.merge())
                         Tasks.await(task, 10, TimeUnit.SECONDS)
                         firebaseSuccess = true
+                        if (serverReceipt == 0L) serverReceipt = System.currentTimeMillis()
                         Log.d("LsrRepository", "Successfully written to Cloud Firestore /projects/$resolvedProjId/inspections/inspection_$recordId")
 
                         // Also batch write findings to scoped /projects/{projId}/findings collection
@@ -1159,6 +1457,10 @@ class LsrRepository(private val lsrDao: LsrDao) {
                                 "picName" to finding.assignedPicName,
                                 "picEmail" to finding.assignedPicEmail,
                                 "picRole" to finding.assignedPicRole,
+                                "capturedAt" to finding.capturedAt,
+                                "gpsTime" to finding.gpsTime,
+                                "recordHash" to finding.recordHash,
+                                "entryFlag" to finding.entryFlag,
                                 "createdAt" to finding.timestamp,
                                 "updatedAt" to now
                             )
@@ -1173,8 +1475,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
                         Log.e("LsrRepository", "Firestore write exception: ${e.message}")
                     }
 
-                    // 2B. Firebase Realtime Database Sync (with Auth Token if available)
-                    if (firebaseUrl.isNotBlank()) {
+                    // 2B. Firebase Realtime Database Sync (HTTPS TLS 1.3 + Auth Token)
+                    if (SecurityNetworkClient.isValidHttpsUrl(firebaseUrl)) {
                         try {
                             val cleanBaseUrl = firebaseUrl.trimEnd('/')
                             val currentUser = FirebaseAuth.getInstance().currentUser
@@ -1190,17 +1492,12 @@ class LsrRepository(private val lsrDao: LsrDao) {
 
                             val baseEndpoint = if (cleanBaseUrl.endsWith(".json")) cleanBaseUrl else "$cleanBaseUrl/inspections/inspection_$recordId.json"
                             val finalUrl = if (!idToken.isNullOrBlank()) "$baseEndpoint?auth=$idToken" else baseEndpoint
-
-                            val mediaType = "application/json; charset=utf-8".toMediaType()
-                            val requestBody = payload.toString().toRequestBody(mediaType)
-                            val request = Request.Builder()
-                                .url(finalUrl)
-                                .put(requestBody)
-                                .build()
+                            val request = SecurityNetworkClient.buildSignedPutRequest(finalUrl, payload.toString())
 
                             okHttpClient.newCall(request).execute().use { response ->
                                 if (response.isSuccessful) {
                                     firebaseSuccess = true
+                                    if (serverReceipt == 0L) serverReceipt = System.currentTimeMillis()
                                     Log.d("LsrRepository", "Successfully synced to Firebase Realtime Database")
                                 } else {
                                     Log.w("LsrRepository", "Firebase RTDB sync returned code ${response.code}")
@@ -1215,7 +1512,11 @@ class LsrRepository(private val lsrDao: LsrDao) {
                 // Update record sync flag if at least one cloud target succeeded
                 val isOverallSynced = gasSuccess || firebaseSuccess
                 if (isOverallSynced) {
-                    lsrDao.markRecordSynced(recordId)
+                    val receipt = serverReceipt.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    lsrDao.markRecordSynced(recordId, receipt)
+                    appendedSeqs.forEach { seq ->
+                        lsrDao.markAuditLedgerSynced(seq, receipt)
+                    }
                 }
 
                 // Clear draft answers
@@ -1233,6 +1534,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         val inspectionsAdded: Int = 0,
         val findingsMerged: Int = 0,
         val users: List<FirestoreUser> = emptyList(),
+        val companies: List<String> = emptyList(),
+        val locations: List<String> = emptyList(),
         val supportsPull: Boolean = false,
         val serverTime: Long = System.currentTimeMillis(),
         val version: String = ""
@@ -1250,8 +1553,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
     suspend fun pullFromGasWebhook(scriptUrl: String): Result<GasPullResult> {
         return withContext(Dispatchers.IO) {
             try {
-                if (scriptUrl.isBlank() || (!scriptUrl.startsWith("http://") && !scriptUrl.startsWith("https://"))) {
-                    return@withContext Result.failure(Exception("URL GAS tidak valid"))
+                if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
+                    return@withContext Result.failure(Exception("URL GAS wajib HTTPS (TLS 1.3)"))
                 }
                 val separator = if (scriptUrl.contains("?")) "&" else "?"
                 val pullUrl = "${scriptUrl.trim()}${separator}action=sync_all&limit=60&t=${System.currentTimeMillis()}"
@@ -1331,6 +1634,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             val remotePicName = obj.optString("picName", "").let { if (it == "Unassigned") "" else it }
                             val remotePicEmail = obj.optString("picEmail", "")
                             val remoteRating = obj.optInt("rating", 0)
+                            val remotePhotoUrl = normalizeDriveLh3Url(obj.optString("evidencePhotoUrl", ""))
 
                             val existingFinding = lsrDao.findFindingBySignature(ts, ruleId, areaVal)
                             if (existingFinding == null) {
@@ -1350,22 +1654,43 @@ class LsrRepository(private val lsrDao: LsrDao) {
                                         correctiveAction = remoteAction,
                                         status = remoteStatus,
                                         satisfactionRating = remoteRating,
+                                        evidencePhotoUrl = remotePhotoUrl,
                                         timestamp = ts,
                                         isSynced = true,
                                         company = obj.optString("company", "")
                                     )
                                 )
                                 mergedFindings++
-                            } else if (!isMutationLocked(ts, ruleId, areaVal) && (existingFinding.status != remoteStatus || existingFinding.correctiveAction != remoteAction)) {
-                                lsrDao.updateFindingStatusFromRemote(
-                                    id = existingFinding.id,
-                                    status = remoteStatus,
-                                    correctiveAction = remoteAction.ifBlank { existingFinding.correctiveAction },
-                                    picName = remotePicName.ifBlank { existingFinding.assignedPicName },
-                                    picEmail = remotePicEmail.ifBlank { existingFinding.assignedPicEmail },
-                                    rating = if (remoteRating > 0) remoteRating else existingFinding.satisfactionRating
-                                )
-                                mergedFindings++
+                            } else if (!isMutationLocked(ts, ruleId, areaVal)) {
+                                var touched = false
+                                if (
+                                    existingFinding.status != remoteStatus ||
+                                        existingFinding.correctiveAction != remoteAction ||
+                                        (remotePicName.isNotBlank() && existingFinding.assignedPicName != remotePicName) ||
+                                        (remotePicEmail.isNotBlank() && existingFinding.assignedPicEmail != remotePicEmail) ||
+                                        (remoteRating > 0 && existingFinding.satisfactionRating != remoteRating)
+                                ) {
+                                    lsrDao.updateFindingStatusFromRemote(
+                                        id = existingFinding.id,
+                                        status = remoteStatus,
+                                        correctiveAction = remoteAction.ifBlank { existingFinding.correctiveAction },
+                                        picName = remotePicName.ifBlank { existingFinding.assignedPicName },
+                                        picEmail = remotePicEmail.ifBlank { existingFinding.assignedPicEmail },
+                                        rating = if (remoteRating > 0) remoteRating else existingFinding.satisfactionRating
+                                    )
+                                    touched = true
+                                }
+                                if (remotePhotoUrl.isNotBlank() && existingFinding.evidencePhotoUrl != remotePhotoUrl) {
+                                    lsrDao.updateFindingEvidencePhoto(
+                                        id = existingFinding.id,
+                                        localUri = existingFinding.evidencePhotoUri,
+                                        remoteUrl = remotePhotoUrl,
+                                        photoSha256 = existingFinding.photoSha256
+                                    )
+                                    lsrDao.markFindingSynced(existingFinding.id)
+                                    touched = true
+                                }
+                                if (touched) mergedFindings++
                             }
                         }
                     }
@@ -1395,11 +1720,34 @@ class LsrRepository(private val lsrDao: LsrDao) {
                         }
                     }
 
+                    val pulledCompanies = buildList {
+                        val compArr = json.optJSONArray("companies")
+                        if (compArr != null) {
+                            for (i in 0 until compArr.length()) {
+                                compArr.optString(i, "").trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                        pulledUsers.map { it.company.trim() }
+                            .filter { it.isNotBlank() && !it.equals("Unassigned", true) }
+                            .forEach { add(it) }
+                    }.distinctBy { it.lowercase() }
+
+                    val pulledLocations = buildList {
+                        val locArr = json.optJSONArray("locations")
+                        if (locArr != null) {
+                            for (i in 0 until locArr.length()) {
+                                locArr.optString(i, "").trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                    }.distinctBy { it.lowercase() }
+
                     Result.success(
                         GasPullResult(
                             inspectionsAdded = addedInspections,
                             findingsMerged = mergedFindings,
                             users = pulledUsers,
+                            companies = pulledCompanies,
+                            locations = pulledLocations,
                             supportsPull = supportsPull,
                             serverTime = json.optLong("serverTime", System.currentTimeMillis()),
                             version = json.optString("version", "")
@@ -1421,8 +1769,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         password: String,
         uid: String = ""
     ): GasAuthOutcome {
-        if (scriptUrl.isBlank() || (!scriptUrl.startsWith("http://") && !scriptUrl.startsWith("https://"))) {
-            return GasAuthOutcome.NetworkOrServerError("URL GAS tidak valid")
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
+            return GasAuthOutcome.NetworkOrServerError("URL GAS wajib HTTPS (TLS 1.3)")
         }
         return withContext(Dispatchers.IO) {
             try {
@@ -1435,10 +1783,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("password", password)
                     put("uid", uid.trim())
                 }
-                val req = Request.Builder()
-                    .url(scriptUrl.trim())
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
+                val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl.trim(), payload.toString())
                 okHttpClient.newCall(req).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful || !raw.trimStart().startsWith("{")) {
@@ -1467,8 +1812,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         email: String,
         password: String
     ): GasAuthOutcome {
-        if (scriptUrl.isBlank() || (!scriptUrl.startsWith("http://") && !scriptUrl.startsWith("https://"))) {
-            return GasAuthOutcome.NetworkOrServerError("URL GAS tidak valid")
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
+            return GasAuthOutcome.NetworkOrServerError("URL GAS wajib HTTPS (TLS 1.3)")
         }
         return withContext(Dispatchers.IO) {
             try {
@@ -1477,10 +1822,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("email", email.trim().lowercase())
                     put("password", password)
                 }
-                val req = Request.Builder()
-                    .url(scriptUrl.trim())
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
+                val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl.trim(), payload.toString())
                 okHttpClient.newCall(req).execute().use { resp ->
                     val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful || !raw.trimStart().startsWith("{")) {
@@ -1523,7 +1865,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
         uid: String = "",
         password: String = ""
     ) {
-        if (scriptUrl.isBlank() || (!scriptUrl.startsWith("http://") && !scriptUrl.startsWith("https://"))) return
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) return
         if (email.isBlank()) return
         withContext(Dispatchers.IO) {
             try {
@@ -1536,13 +1878,32 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("uid", uid.trim())
                     if (password.isNotBlank()) put("password", password)
                 }
-                val req = Request.Builder()
-                    .url(scriptUrl.trim())
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
+                val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl.trim(), payload.toString())
                 okHttpClient.newCall(req).execute().close()
             } catch (e: Exception) {
                 Log.d("LsrRepository", "GAS user sync note: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun deleteUserInGas(
+        scriptUrl: String,
+        email: String,
+        uid: String = ""
+    ) {
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) return
+        if (email.isBlank() && uid.isBlank()) return
+        withContext(Dispatchers.IO) {
+            try {
+                val payload = JSONObject().apply {
+                    put("action", "delete_user")
+                    put("email", email.trim().lowercase())
+                    put("uid", uid.trim())
+                }
+                val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl.trim(), payload.toString())
+                okHttpClient.newCall(req).execute().close()
+            } catch (e: Exception) {
+                Log.d("LsrRepository", "GAS user delete note: ${e.message}")
             }
         }
     }
@@ -1575,11 +1936,37 @@ class LsrRepository(private val lsrDao: LsrDao) {
         )
     }
 
-    suspend fun pushFindingUpdateToGas(scriptUrl: String, finding: FindingItem) {
-        if (scriptUrl.isBlank() || (!scriptUrl.startsWith("http://") && !scriptUrl.startsWith("https://"))) return
+    private fun encodeFileToBase64(path: String): String? {
+        return try {
+            val cleanPath = path.removePrefix("file://").trim()
+            if (cleanPath.isBlank()) return null
+            val file = File(cleanPath)
+            if (!file.exists()) return null
+            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun normalizeDriveLh3Url(rawUrl: String): String {
+        val clean = rawUrl.trim()
+        if (clean.isBlank()) return ""
+        val driveId = EObsRepository.extractDriveFileId(clean)
+        return if (driveId != null) "https://lh3.googleusercontent.com/d/$driveId" else clean
+    }
+
+    suspend fun pushFindingUpdateToGas(
+        scriptUrl: String,
+        finding: FindingItem,
+        markSyncedOnSuccess: Boolean = false
+    ) {
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) return
         markLocalFindingMutation(finding.timestamp, finding.ruleId, finding.area)
         withContext(Dispatchers.IO) {
             try {
+                val base64Photo = if (finding.evidencePhotoUri.isNotBlank() && finding.evidencePhotoUrl.isBlank()) {
+                    encodeFileToBase64(finding.evidencePhotoUri)
+                } else null
                 val payload = JSONObject().apply {
                     put("action", "update_finding")
                     put("findingKey", "${finding.timestamp}_${finding.ruleId}_${finding.area}")
@@ -1599,12 +1986,42 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("correctiveAction", finding.correctiveAction)
                     put("status", finding.status)
                     put("rating", finding.satisfactionRating)
+                    put("capturedAt", finding.capturedAt)
+                    put("gpsTime", finding.gpsTime)
+                    put("photoSha256", finding.photoSha256)
+                    put("prevHash", finding.prevHash)
+                    put("recordHash", finding.recordHash)
+                    put("entryFlag", finding.entryFlag)
+                    put("incidentDate", finding.incidentDate)
+                    put("lateEntryReason", finding.lateEntryReason)
+                    if (finding.evidencePhotoUrl.isNotBlank()) {
+                        put("evidencePhotoUrl", normalizeDriveLh3Url(finding.evidencePhotoUrl))
+                    }
+                    if (!base64Photo.isNullOrBlank()) {
+                        put("image", base64Photo)
+                        put("mimeType", "image/jpeg")
+                    }
                 }
-                val request = Request.Builder()
-                    .url(scriptUrl)
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-                okHttpClient.newCall(request).execute().close()
+                val request = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
+                okHttpClient.newCall(request).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful && raw.trimStart().startsWith("{")) {
+                        val json = JSONObject(raw)
+                        val uploadedUrl = normalizeDriveLh3Url(json.optString("photoUrl", ""))
+                        val serverTs = json.optLong("serverTime", System.currentTimeMillis())
+                        if (uploadedUrl.isNotBlank()) {
+                            lsrDao.updateFindingEvidencePhoto(
+                                id = finding.id,
+                                localUri = finding.evidencePhotoUri,
+                                remoteUrl = uploadedUrl,
+                                photoSha256 = finding.photoSha256
+                            )
+                        }
+                        if (markSyncedOnSuccess) {
+                            lsrDao.markFindingSynced(finding.id, serverTs)
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.d("LsrRepository", "GAS finding update note: ${e.message}")
             }
@@ -1614,8 +2031,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
     suspend fun testGasConnection(url: String): Result<String> {
         return withContext(Dispatchers.IO) {
             try {
-                if (url.isBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
-                    return@withContext Result.failure(Exception("URL tidak valid"))
+                if (!SecurityNetworkClient.isValidHttpsUrl(url)) {
+                    return@withContext Result.failure(Exception("URL wajib HTTPS (TLS 1.3)"))
                 }
                 val separator = if (url.contains("?")) "&" else "?"
                 val getReq = Request.Builder()
@@ -1640,11 +2057,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("action", "ping")
                     put("timestamp", System.currentTimeMillis())
                 }
-                val mediaType = "application/json; charset=utf-8".toMediaType()
-                val postReq = Request.Builder()
-                    .url(url)
-                    .post(payload.toString().toRequestBody(mediaType))
-                    .build()
+                val postReq = SecurityNetworkClient.buildSignedPostRequest(url, payload.toString())
 
                 okHttpClient.newCall(postReq).execute().use { response ->
                     val rawPost = response.body?.string().orEmpty()
@@ -1705,11 +2118,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     put("ping", System.currentTimeMillis())
                     put("user", currentUser?.email ?: "guest")
                 }
-                val mediaType = "application/json; charset=utf-8".toMediaType()
-                val request = Request.Builder()
-                    .url(pingUrl)
-                    .put(payload.toString().toRequestBody(mediaType))
-                    .build()
+                val request = SecurityNetworkClient.buildSignedPutRequest(pingUrl, payload.toString())
 
                 var rtdbCode = 0
                 var rtdbOk = false

@@ -1,9 +1,7 @@
 # System Architecture & Technical Design
 
 ## Overview
-**HSE LSR Inspector** dirancang menggunakan arsitektur modern Android berbasis **Unidirectional Data Flow (UDF)** dengan pola **MVI / MVVM (Model-View-Intent / Model-View-ViewModel)** yang direkomendasikan Google untuk Jetpack Compose.
-
-Arsitektur ini memisahkan secara ketat tanggung jawab antara **Presentasi Deklaratif**, **Manajemen State Terpusat**, dan **Lapisan Data Dual-Pipeline (Lokal & Cloud)**.
+**HSSE.Tech (`e.Obs` & `LSR`)** dirancang menggunakan arsitektur modern Android berbasis **Unidirectional Data Flow (UDF)** dengan pola **MVI / MVVM (Model-View-Intent / Model-View-ViewModel)** untuk Jetpack Compose, diperkuat oleh **Arsitektur Anti-Manipulasi & Auditability 3 Lapis** (`com.example.security` + Room v8 + CameraX Vault).
 
 ---
 
@@ -12,38 +10,48 @@ Arsitektur ini memisahkan secara ketat tanggung jawab antara **Presentasi Deklar
 ```mermaid
 flowchart TD
     subgraph UI_Layer ["Presentation Layer (Jetpack Compose M3)"]
-        Activity["MainActivity.kt (Single Activity)"]
-        AppShell["LsrInspectionApp.kt (4-Tab Navigation & SurveyView)"]
-        Screens["Screens:\n• LoginGateScreen\n• DashboardScreen\n• FeedScreen\n• FindingsScreen & FindingDetailScreen\n• SettingsScreen (Hub & Sub-pages)\n• ProfileScreen (ProfileAccountContent)"]
+        Activity["MainActivity.kt (Single Activity + HsseSplashScreen)"]
+        AppShell["LsrInspectionApp.kt (ModalNavigationDrawer + 3-Item Floating '+' Bottom Bar)"]
+        Screens["Screens & Dialogs:\n• LoginGateScreen • DashboardScreen\n• UnifiedActivityScreen / FeedScreen • EObsScreen\n• FindingsScreen & FindingDetailScreen\n• IntegrityVerifierScreen (Verify Integrity)\n• CameraXCaptureDialog (Live Camera + GPS)\n• SettingsScreen & ProfileScreen"]
+    end
+
+    subgraph Security_Layer ["Anti-Manipulation Security Layer (com.example.security)"]
+        LocGuard["LocationGuard.kt\n(GPS Fix + Mock Location Blocker)"]
+        Crypto["AntiTamperCrypto.kt\n(SHA-256 Hash Chain + HMAC-SHA256 + Verify)"]
+        Vault["SecurityVault.kt\n(Android Keystore AES-256-GCM)"]
+        NetSec["SecurityNetworkClient.kt\n(TLS 1.3 HTTPS-Only + X-Signature)"]
     end
 
     subgraph State_Layer ["State Management & ViewModel"]
-        VM["LsrViewModel.kt (AndroidViewModel)"]
-        StateFlows["Exposed StateFlow:\n• currentTab & settingsSection\n• currentUser & activeProject\n• activeAnswers & findings\n• isInspecting & notifPrefs"]
+        VM["LsrViewModel.kt (AndroidViewModel + StateFlow)"]
     end
 
-    subgraph Data_Layer ["Data & Persistence Layer"]
-        subgraph Local_Storage ["Local Persistence (Offline-First)"]
-            Room["Room SQLite (AppDatabase.kt)"]
-            DAO["LsrDao.kt:\n• active_answers\n• inspection_records\n• findings\n• action_logs\n• notifications"]
-            Prefs["SharedPreferences (Session, Cloud & Notif Prefs)"]
+    subgraph Data_Layer ["Data & Persistence Layer (Offline-First Append-Only)"]
+        subgraph Local_Storage ["Local Persistence & Vault"]
+            Room["Room SQLite v8 (AppDatabase.kt + MIGRATION_7_8)"]
+            DAO["LsrDao.kt:\n• active_answers • inspection_records\n• finding_items • action_history_logs\n• audit_ledger_events (Append-Only)\n• eobs_observations • app_notifications"]
+            PhotoVault["EvidencePhotoHelper.kt\n(Canvas Watermark + EXIF -> filesDir/evidence_vault/)"]
         end
 
-        subgraph Cloud_Pipelines ["Dual-Pipe Cloud Integration"]
+        subgraph Cloud_Pipelines ["Dual-Pipe Cloud & Gateway Integration"]
             AuthMgr["FirebaseAuthManager.kt\n(Firebase Auth)"]
-            FirestoreMgr["FirestoreManager.kt\n(Live Projects, Users, Findings - lowerzakum-482af)"]
-            Repo["LsrRepository.kt\n(Google Apps Script & RTDB Sync)"]
+            FirestoreMgr["FirestoreManager.kt\n(Projects, Findings, Notifications, audit_ledger)"]
+            Repo["LsrRepository.kt & EObsRepository.kt\n(GAS v4.0, Cloudflare SaaS, RTDB)"]
+            Workers["SyncWorker / DraftReminderWorker / CacheEvictionWorker"]
         end
     end
 
     Activity --> AppShell
     AppShell --> Screens
-    Screens -->|User Intents / Actions| VM
-    VM -->|StateFlow Emitters| Screens
+    Screens -->|User Intents| VM
+    Screens -->|Live Capture| LocGuard
+    LocGuard -->|VerifiedFix| PhotoVault
+    VM --> Security_Layer
     VM --> Local_Storage
     VM --> Cloud_Pipelines
-    FirestoreMgr <-->|Realtime Snapshot Listeners| RemoteFirestore[("Cloud Firestore\nlowerzakum-482af")]
-    Repo <-->|HTTP POST JSON| GoogleSheets[("Google Apps Script / Sheets")]
+    Cloud_Pipelines -->|HTTPS TLS 1.3 + X-Signature| NetSec
+    FirestoreMgr <-->|Realtime Listeners| RemoteFirestore[("Cloud Firestore\nlowerzakum-482af")]
+    Repo <-->|Signed HTTPS JSON| GoogleSheets[("Google Apps Script v4.0 /\nCloudflare SaaS")]
 ```
 
 ---
@@ -51,88 +59,83 @@ flowchart TD
 ## 2. Layer Responsibilities & Contracts
 
 ### 2.1 Presentation Layer (`com.example.ui`)
-- **Single-Activity Architecture**: [`MainActivity.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/MainActivity.kt) berfungsi sebagai container utama dengan `enableEdgeToEdge()` dan inisialisasi aman Firebase (`lowerzakum-482af`).
-- **Root Screen Shell**: [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) mengelola `Scaffold`, transisi layar `AnimatedContent`, `NavigationBar` 4 tab (`Beranda`, `Aktivitas`, `Temuan`, `Pengaturan`), dan render mode survei aktif (`SurveyView`).
-- **Layar Mandiri Terisolasi** (`com.example.ui.screens`):
-  - `LoginGateScreen`: Autentikasi Firebase Auth dan pemilihan akun terdaftar Firestore secara real-time.
-  - `DashboardScreen`: Header ringkas bebas tumpuk, workspace proyek, KPI, form inspeksi, dan filter modul LSR.
-  - `FeedScreen`: Sub-tab Notifikasi & Alert serta Riwayat Audit dengan pencarian ringkas (`SleekSearchFilterBar`) dan multi-filter (`ActivityFilterBottomSheet`: tanggal, pengguna, tipe LSR, perusahaan, lokasi).
-  - `FindingsScreen` & `FindingDetailScreen`: Manajemen deviasi K3, penugasan PIC, komunikasi & pengingat push langsung antar pengguna, verifikasi rating, dan audit trail.
-  - `SettingsScreen`: Pusat Pengaturan terstruktur (`HUB`, `PROFILE`, `MODULES`, `CLOUD`, `NOTIFICATIONS`, `SUPPORT`, `ABOUT`), pemilih tema (`AppThemeMode`: Sistem/Terang/Gelap), dan dukungan `BackHandler`.
-  - `ProfileScreen`: Menyediakan `ProfileAccountContent` untuk manajemen akun Firebase Auth dan profil inspektur.
+- **Single-Activity Architecture**: [`MainActivity.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/MainActivity.kt) menjalankan `enableEdgeToEdge()`, inisialisasi Firebase (`lowerzakum-482af`), dan `HsseSplashScreen` (animasi helm `#059669` + half-gear `#262626` berputar 360°, tanpa loading bar, `HSSE.Tech`, `© 2025 HSSE.Tech • Version 1.1`).
+- **Root Screen Shell**: [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) mengelola `ModalNavigationDrawer` (`HsseSidebarDrawerContent`), header bersih (`☰ HSSE Tech`, Notifikasi, Profil), **Bottom Bar 3 Tombol dengan Floating Center `+` CTA** (otomatis membuka Form `LSR` atau `e.Obs` sesuai modul Feed aktif), `SurveyView`, `EObsNewObservationForm`, dan `SubmitConfirmationDialog` (dengan cek `LocationGuard` real-time & mode `LATE ENTRY`).
+- **Komponen Keamanan & Layar Fitur** (`com.example.ui.components` & `com.example.ui.screens`):
+  - `CameraXCaptureDialog`: Dialog kamera CameraX `1.5.0` terintegrasi `LocationGuard`. Memblokir tombol shutter jika GPS mati atau terdeteksi *Mock Location*.
+  - `IntegrityVerifierScreen`: Layar audit rantai hash (`AppNavTab.INTEGRITY`) yang menjalankan `verifyLedgerChain()` dan menampilkan status **`VERIFIED / AUDITABLE`**, **`TAMPERED`**, atau **`NO LEDGER EVENTS YET`**, lengkap dengan alasan kegagalan per baris.
+  - `UnifiedActivityScreen` / `FeedScreen` / `FindingsScreen` / `EObsScreen`: Menampilkan feed terpadu `e.Obs` + `LSR`, tombol **Refresh** & **Filter** sirkular, *75% infinite scroll*, dan tracker analitik (tanpa tombol hapus).
+  - `FindingDetailScreen` & `EObsDetailDialog`: Detail deviasi *append-only* (`APPEND-ONLY` badge), tombol **Live Camera (Vault)**, penugasan PIC + SoD, komunikasi langsung, dan kartu **`CRYPTOGRAPHIC AUDIT PROOF`** (`photoSha256`, `recordHash`, `prevHash`, `entryFlag`, `capturedAt`, `gpsTime`, `serverReceivedAt`).
 
-### 2.2 State Layer (`com.example.ui.LsrViewModel`)
-- `LsrViewModel` bertindak sebagai *single source of truth* bagi UI.
-- Menggunakan `StateFlow` dan `SharedFlow` untuk memancarkan state yang immutable ke Compose.
-- Menangani kalkulasi dinamis (skor kepatuhan, temuan kritis terbuka, progress audit).
-- Mengorkestrasi penyimpanan otomatis (*auto-save*) draf inspeksi setiap kali opsi jawaban disentuh.
+### 2.2 Security Layer (`com.example.security`)
+- [`LocationGuard.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/security/LocationGuard.kt): Mengambil lokasi akurasi tinggi via `FusedLocationProviderClient` (`PRIORITY_HIGH_ACCURACY`), memeriksa `location.isMock` (Android 12+) / `isFromMockProvider`, dan mengembalikan `LocationCheckResult` (`VerifiedFix`, `MockDetected`, `Unavailable`).
+- [`SecurityVault.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/security/SecurityVault.kt): Mengelola kunci Master AES-256-GCM di `AndroidKeyStore` (`hsse_tech_aes256_gcm_master_v1`, StrongBox dengan fallback TEE) dengan format cipher `ENC_GCM_V1:<ivBase64>:<ctBase64>`, mengenkripsi pref sensitif (`writeSecurePref`/`readSecurePref`) serta `AuditLedgerEvent.encryptedPayload`.
+- [`SecurityNetworkClient.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/security/SecurityNetworkClient.kt): Menyediakan `OkHttpClient` dengan `ConnectionSpec.MODERN_TLS` (TLS 1.3 & fallback TLS 1.2), interceptor pemblokir cleartext HTTP, `isValidHttpsUrl()` / `requireHttpsUrl()`, serta `buildSignedPostRequest()` & `buildSignedPutRequest()` (menghitung `X-Signature` HMAC-SHA256 atas `"$ts.$jsonBody"` + `X-Request-Timestamp` + `X-Integrity-Version` + `X-Device-Id`).
+- [`AntiTamperCrypto.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/security/AntiTamperCrypto.kt): Menghitung SHA-256 file foto & string kanonik `e.Obs`/`LSR`, HMAC-SHA256, dan melakukan verifikasi berantai `verifyLedgerChain()` mulai dari `GENESIS_HASH`.
 
-### 2.3 Data Layer (`com.example.data`)
+### 2.3 State Layer (`com.example.ui.LsrViewModel`)
+- `LsrViewModel` bertindak sebagai *single source of truth* melalui `StateFlow`.
+- Mengorkestrasi `auto-save` draf inspeksi, eksekusi `runIntegrityAudit()` untuk `IntegrityVerifierScreen`, sinkronisasi dual-pipeline, filter multi-dimensi, dan manajemen session `e.Obs` & LSR.
 
-#### A. Database Lokal (Room v6)
-- **`AppDatabase`**: SQLite Database terkelola Room (`version = 6`) dengan `MIGRATION_3_4`, `MIGRATION_4_5`, dan `MIGRATION_5_6` non-destruktif (`company`, `lsrCategories`, `remoteId`, `senderName`, `remoteDocId`, `updatedAt`, `cachedAt`, serta 10 indeks komposit untuk query keyset cursor dan TTL eviction).
-- **Entitas & Proyeksi Utama**:
-  1. `ActiveAnswer`: Menyimpan status draf aktif per pertanyaan (`questionId`, `answer`, `notes`, `assignedPicName`, `updatedAt`).
-  2. `InspectionRecord` & `InspectionSummary`: Menyimpan arsip audit serta proyeksi ringan (*summary projection*) termasuk `company` & `lsrCategories` tanpa beban `answersJson` untuk paginasi keyset cursor `(timestamp, id)` dan multi-filter Feed berkecepatan tinggi.
-  3. `FindingItem`: Menyimpan data temuan ketidaksesuaian K3 (`projectId`, `company`, `remoteDocId`, `evidencePhotoUri`, `evidencePhotoUrl`, `updatedAt`, `cachedAt`, status, PIC, dan kalkulasi SLA otomatis 24 jam Kritis / 72 jam Tinggi).
-  4. `AppNotification`: Menyimpan riwayat alert & pesan/pengingat lintas pengguna dengan deduplikasi `remoteId` dan kebijakan retensi otomatis (*auto-purge* notifikasi dibaca > 30 hari).
-  5. `CustomChecklistStore`: Menyimpan aturan K3 tambahan yang dibuat oleh pengguna.
+### 2.4 Data Layer (`com.example.data`)
 
-#### B. Background Sync, Cache Eviction, Foto Bukti & Ekspor (`SyncWorker`, `CacheEvictionWorker`, `EvidencePhotoHelper`, `ReportExporter`)
-- **`SyncWorker`, `DraftReminderWorker` & `CacheEvictionWorker`** (WorkManager): Mengirim antrean outbox (`isSynced = 0`) + foto bukti ke Cloud Firestore & Firebase Storage secara otomatis saat jaringan tersedia (*exponential backoff*), pengingat draf aktif tiap 12 jam, serta pemangkasan cache TTL tiap 24 jam (temuan `CLOSED` tersinkronisasi > 7 hari, notifikasi dibaca > 30 hari, cache foto > 50 MB sambil melindungi foto aktif/belum sinkron).
-- **`LsrMessagingService` & `NotificationHelper`**: Menangani push notification FCM (`lsr_alerts`, `lsr_reminders`) dengan preferensi per-kategori, sinkronisasi FCM token ke `users/{uid}`, dan izin runtime Android 13+.
-- **`EvidencePhotoHelper`**: Mengompresi foto bukti lapangan hingga maks. 1280px (~100–200 KB JPEG) dan mengunggahnya ke Firebase Storage (`evidence/{findingId}/`).
-- **`ReportExporter`**: Menghasilkan laporan PDF A4 (`PdfDocument`) per inspeksi serta ekspor batch CSV via `FileProvider`.
+#### A. Database Lokal (Room v8)
+- [`AppDatabase.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppDatabase.kt): SQLite Room (`version = 8`) dengan migrasi non-destruktif berantai `MIGRATION_3_4`, `MIGRATION_4_5`, `MIGRATION_5_6`, `MIGRATION_6_7`, dan `MIGRATION_7_8` (`dropAllTables = false`).
+- **7 Entitas Utama**:
+  1. `ActiveAnswer`: Draf survei LSR aktif.
+  2. `InspectionRecord` (+ `InspectionSummary`): Arsip inspeksi LSR + metadata forensik (`capturedAt`, `gpsTime`, `serverReceivedAt`, `latitude`, `longitude`, `accuracyMeters`, `entryFlag`, `incidentDate`, `lateEntryReason`, `prevHash`, `recordHash`).
+  3. `FindingItem`: Temuan K3 (`OPEN` / `ACTION_SUBMITTED` / `IN_REVIEW` / `CLOSED` / `REOPENED`), SLA, bukti vault, `photoSha256`, & hash chain.
+  4. `ActionHistoryLog`: Log aktivitas & komentar langsung per temuan.
+  5. `AuditLedgerEvent` (`audit_ledger_events`): Tabel *append-only* (`@Insert(onConflict = ABORT)`) yang mencatat setiap event `LSR` / `EOBS` beserta `prevHash`, `recordHash`, `photoSha256`, `encryptedPayload` (AES-256-GCM), `hmacSignature`, dan `serverReceivedAt`.
+  6. `AppNotification`: Notifikasi & pengingat lintas pengguna dengan deduplikasi `remoteId`.
+  7. `EObsObservationEntity`: Cache observasi `e.Obs` per `tenantKey` + kolom forensik & hash.
 
-#### C. Cloud Pipeline 1: Firebase Firestore (`FirestoreManager`)
-- Menggunakan `PersistentCacheSettings` (100 MB disk cache) untuk memuat feed secara instan dan menjaga ketahanan offline.
-- Menyediakan kolaborasi multi-pengguna dalam workspace proyek dengan *bounded queries* (`users` limit 100, `projects` limit 50):
-  - Koleksi `users`: Profil personil K3, role, company, `fcmToken`, dan daftar ID proyek yang diizinkan.
-  - Koleksi `projects`: Metadata proyek, statistik pra-agregasi (`totalFindings`, `openFindings`, `closedFindings`), dan anggota tim.
-  - Subkoleksi `projects/{id}/findings`: Listener terisolasi khusus proyek aktif (*workspace-scoped*) serta sinkronisasi delta (`updatedAt > lastSync`).
-  - Subkoleksi `projects/{id}/notifications`: Saluran notifikasi, tugas PIC, pesan langsung, dan pengingat push antar pengguna (`startScopedNotificationsListener`), didukung konfigurasi indeks komposit di [`firestore.indexes.json`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.indexes.json) dan prototipe rules di [`firestore.rules`](file:///Users/rullyberiandi/StudioProjects/LSR/firestore.rules).
+#### B. Private Evidence Vault (`EvidencePhotoHelper.kt`)
+- `processCapturedCameraPhoto(...)` menerima file mentah hasil `CameraX`, memutar sesuai orientasi EXIF, mengubah ukuran maks `1280px`, membakar watermark piksel permanen via `android.graphics.Canvas` (`HSSE.Tech | recordId | status | entryFlag`, waktu UTC `CAP / SAT`, koordinat `Lat/Lng ±Acc`), menyimpannya **eksklusif** di `context.filesDir/evidence_vault/`, menyematkan tag EXIF GPS/DateTime, lalu menghitung SHA-256 pada byte JPEG final (`photoSha256`).
 
-#### D. Cloud Pipeline 2: Google Apps Script (`LsrRepository`)
-- Menyediakan jalur integrasi data inspeksi langsung ke lembar kerja Google Sheets korporat via HTTP REST endpoint.
-- Memungkinkan ekspor otomatis laporan audit tanpa memerlukan lisensi backend proprietary.
+#### C. Background Sync & Maintenance (`SyncWorker.kt`)
+- **`SyncWorker`**: Mem-flush `InspectionRecord`, `FindingItem`, dan `AuditLedgerEvent` (`isSynced = 0`) ke Firestore (`projects/{id}/audit_ledger`) serta GAS v4.0 (`action=append_ledger`) melalui `SecurityNetworkClient` bertanda tangan HMAC, lalu merekam `serverReceivedAt` dari server.
+- **`CacheEvictionWorker`**: Berjalan tiap 24 jam, mematuhi aturan **Append-Only**: tidak pernah menghapus `finding_items` maupun file di `evidence_vault/`. Hanya memangkas notifikasi dibaca > 30 hari dan folder legacy `evidence/`.
+- **`ReportExporter`**: Ekspor PDF A4 & CSV via `FileProvider` (dilindungi `csvEscape()` anti-formula injection).
 
 ---
 
-## 3. Data Flow: Alur Eksekusi Inspeksi K3
+## 3. Data Flow: Alur Bukti Lapangan & Hash Chaining Anti-Manipulasi
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Inspector as Lead HSE Inspector
-    participant UI as SurveyView (Compose)
-    participant VM as LsrViewModel
-    participant DB as Room (AppDatabase)
-    participant FS as FirestoreManager
+    actor User as Inspector / PIC
+    participant Cam as CameraXCaptureDialog
+    participant GPS as LocationGuard
+    participant Vault as EvidencePhotoHelper
+    participant Sec as SecurityVault & AntiTamperCrypto
+    participant DB as Room v8 (AuditLedgerEvent)
+    participant Net as SecurityNetworkClient (TLS 1.3 + HMAC)
 
-    Inspector->>UI: Ketuk opsi jawaban ("YES" / "NO" / "NA")
-    UI->>VM: updateAnswer(questionId, AnswerType, notes)
-    VM->>DB: upsertActiveAnswer(questionId, answer, notes)
-    Note over VM,DB: Draf langsung tersimpan permanen secara lokal (Zero Data Loss)
-    VM->>VM: Recalculate liveScore & criticalRiskCount
-    VM-->>UI: Pancarkan state terupdate (Progress & Live Score)
-
-    opt Jika jawaban adalah "NO" (Deviasi K3 Terdeteksi)
-        VM->>DB: Simpan FindingItem baru status "OPEN"
-        VM->>FS: Sync temuan ke Firestore /projects/{id}/findings
+    User->>Cam: Buka Live Camera (Vault)
+    Cam->>GPS: acquireVerifiedLocation()
+    alt Mock GPS / GPS Mati
+        GPS-->>Cam: MockDetected / Unavailable
+        Cam-->>User: Blokir Shutter & Tampilkan Peringatan
+    else VerifiedFix (Lat, Lng, Acc, gpsTime)
+        User->>Cam: Ambil Foto Langsung (CameraX)
+        Cam->>Vault: processCapturedCameraPhoto()
+        Vault->>Vault: Canvas Watermark + EXIF + Save filesDir/evidence_vault/
+        Vault-->>Cam: CapturedEvidenceResult (photoSha256, capturedAt, gpsTime, geo)
     end
 
-    Inspector->>UI: Selesaikan Inspeksi & Konfirmasi Submit
-    UI->>VM: submitInspection()
-    VM->>DB: insertInspectionRecord(historyRecord)
-    VM->>DB: clearActiveAnswers()
-    VM->>FS: Update status audit proyek
-    VM-->>UI: Navigasi kembali ke Dashboard & Tampilkan Notifikasi Sukses
+    User->>DB: Submit Laporan / Update Status (Opsional LATE_ENTRY)
+    DB->>Sec: Ambil prevHash terakhir (atau GENESIS_HASH)
+    Sec->>Sec: Hitung recordHash (SHA-256) & Enkripsi Payload (AES-256-GCM)
+    Sec->>DB: Append AuditLedgerEvent (onConflict = ABORT)
+    DB->>Net: SyncWorker -> buildSignedPostRequest() (HTTPS + X-Signature)
+    Net-->>DB: serverReceivedAt dicatat (Read-Only Receipt)
 ```
 
 ---
 
-## 4. Keandalan Offline-First & Clean Database (*Resilience Pattern*)
-1. **Penyimpanan Lokal Sebagai Prioritas Pertama**: Setiap interaksi inspeksi disimpan ke SQLite Room sebelum dikirim ke jaringan.
-2. **Real Cloud State (Zero Dummy Data)**: `FirestoreManager` memulai state `users` dan `projects` sebagai list kosong dan hanya diisi dari snapshot listener Firebase Console (`lowerzakum-482af`). Jika koleksi `projects` kosong saat pengguna masuk, `ensureDefaultWorkspace(...)` membuat workspace awal `Lower Zakum Offshore Operations`.
-3. **Optimistic UI Updates**: UI langsung merespons sentuhan pengguna tanpa menunggu latensi jaringan (*zero spinner lag* saat audit).
-4. **Strict Localization Parity**: Seluruh teks antarmuka dirujuk melalui `AppStrings.get(key, language)` pada [`AppLanguage.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppLanguage.kt) untuk menjamin tidak ada raw key (`_`) yang tampil di layar.
+## 4. Keandalan Offline-First & Strict Localization Parity
+1. **Penyimpanan Lokal Terenkripsi Sebagai Prioritas**: Semua mutasi dicatat ke Room v8 dan dienkripsi `SecurityVault` sebelum pengiriman jaringan.
+2. **Real Cloud State (Zero Dummy Mixing)**: `FirestoreManager` memulai state `users` dan `projects` sebagai list kosong; mode Demo Dummy (`DUMMY_ACCOUNTS`) hanya aktif jika user secara eksplisit memilih 1-Tap Demo Login.
+3. **Strict Localization Parity**: Seluruh teks UI (termasuk 17 key `verify_integrity_*`, `late_entry_*`, `camera_vault_*`, dan `append_only_badge`) dirujuk lewat `AppStrings.get(key, language)` pada [`AppLanguage.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/AppLanguage.kt) dengan paritas 100% ID & EN.

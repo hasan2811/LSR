@@ -1,6 +1,68 @@
 # Changelog
 
-Seluruh perubahan penting pada **HSE LSR Inspector** (`com.lowerzakum.lsr`) didokumentasikan di file ini mengikuti standar [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Seluruh perubahan penting pada **HSSE.Tech — E.OBS & LSR** (`com.lowerzakum.lsr`, App `versionName "1.1"`) didokumentasikan di file ini mengikuti standar [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+---
+
+## [2.4.0] - 2026-12-17 — Arsitektur Anti-Manipulasi 3 Lapis, CameraX Vault, Anti-Fake GPS & SHA-256 Audit Ledger
+
+### Added
+- **Lapis 1 — Input Lapangan Anti-Spoofing (`CameraXCaptureDialog.kt`, `LocationGuard.kt`, `EvidencePhotoHelper.kt`)**:
+  - **In-App Live CameraX (`1.5.0`) Only**: Pengambilan foto bukti lapangan wajib melalui kamera langsung dalam aplikasi.
+  - **Anti-Fake GPS (`LocationGuard`)**: Memvalidasi ketersediaan GPS dan memblokir `location.isMock` / `isFromMockProvider` sebelum shutter kamera maupun dialog submit laporan (`SubmitConfirmationDialog`) dapat dilanjutkan.
+  - **Permanent Pixel Watermark + EXIF + `photo_sha256`**: Membakar stempel permanen di atas piksel JPEG (`HSSE.Tech | recordId | status | entryFlag`, `CAP/SAT` UTC, `Lat/Lng ±Acc`), menyematkan metadata EXIF GPS/DateTime (`androidx.exifinterface`), menyimpan file secara terisolasi di `filesDir/evidence_vault/`, lalu menghitung `photo_sha256` dari byte final.
+  - **Mode `LATE ENTRY` Anti-Backdate**: `capturedAt` dan `gpsTime` dikunci *read-only*. Pelaporan tertunda menggunakan toggle eksplisit `LATE ENTRY` (`entry_flag = "LATE_ENTRY"`, `incident_date`, `late_entry_reason`) tanpa memodifikasi `captured_at`.
+- **Lapis 2 — Transmisi & Vault Terenkripsi (`SecurityVault.kt`, `SecurityNetworkClient.kt`, `network_security_config.xml`)**:
+  - **Android Keystore AES-256-GCM (`SecurityVault`)**: Mengenkripsi token sesi, API key, kredensial gateway, serta `AuditLedgerEvent.encryptedPayload` menggunakan hardware-backed Android Keystore (StrongBox dengan fallback TEE).
+  - **HTTPS-Only (TLS 1.3) + HMAC-SHA256**: `network_security_config.xml` (`cleartextTrafficPermitted="false"`) dan `SecurityNetworkClient` memblokir semua trafik `http://` serta menandatangani request POST/PUT dengan header `X-Signature`, `X-Request-Timestamp`, `X-Integrity-Version`, dan `X-Device-Id`.
+- **Lapis 3 — Append-Only Ledger, SHA-256 Hash Chaining & Integrity Verifier (`AppDatabase` v8, `AntiTamperCrypto.kt`, `IntegrityVerifierScreen.kt`)**:
+  - **Room Database v8 (`MIGRATION_7_8`)**: Penambahan tabel `audit_ledger_events` serta kolom forensik (`capturedAt`, `gpsTime`, `serverReceivedAt`, `latitude`, `longitude`, `accuracyMeters`, `photoSha256`, `prevHash`, `recordHash`, `entryFlag`, `incidentDate`, `lateEntryReason`) ke `inspection_records`, `finding_items`, dan `eobs_observations`.
+  - **Hash Chaining (`AntiTamperCrypto`)**: Menghitung `recordHash` dari `GENESIS_HASH` (`0` × 64) memakai format kanonik terstandar untuk `e.Obs` dan `LSR`, serta mendeteksi `HASH_MISMATCH`, `CHAIN_BROKEN`, `PHOTO_HASH_MISMATCH`, `CLOCK_ANOMALY_GPS_DRIFT`, `CLOCK_ANOMALY_SERVER_FUTURE`, dan `CLOCK_ANOMALY_NON_MONOTONIC`.
+  - **UI `Verify Integrity` (`IntegrityVerifierScreen.kt`, `AppNavTab.INTEGRITY`)**: Layar audit end-to-end (akses dari Sidebar & Dashboard) yang menampilkan status **`VERIFIED / AUDITABLE`** vs **`TAMPERED`**, kartu **`CRYPTOGRAPHIC AUDIT PROOF`** pada detail LSR/e.Obs, serta **17 key lokalisasi** simetris ID/EN di `AppLanguage.kt`.
+  - **Google Apps Script v4.0 (`GoogleAppsScriptSnippet.kt`)**: Penambahan sheet `Audit_Ledger`, endpoint `append_ledger`, dan penolakan `APPEND_ONLY_VIOLATION` untuk operasi hapus/timpa histori.
+- **Unit Tests (`ScaleFeaturesUnitTest.kt` + Robolectric)**: Total **32 unit tests** lulus (termasuk verifikasi hash chain `e.Obs`/`LSR`, deteksi tamper foto/hash/chain/clock, AES-256-GCM round-trip, dan HTTPS + HMAC signature).
+
+### Removed (Radical Anti-Tamper Enforcement)
+- **Penghapusan Total Unggah Galeri & Kamera Eksternal**: Dihapus seluruh `PickVisualMedia` dan `TakePicture` dari `FindingDetailScreen.kt`, `FindingsScreen.kt`, `EObsScreen.kt`, `LsrInspectionApp.kt`, serta izin `READ_MEDIA_IMAGES` di `AndroidManifest.xml`.
+- **Penghapusan Picker Tanggal Manual**: Dihapus mode tanggal `Auto`/`Custom` di formulir `e.Obs` dan `LSR`.
+- **Penghapusan Seluruh Fitur Hapus / Overwrite Historis**: Dihapus `deleteFinding`, `deleteEObsObservation`, `deleteObservation`, `clearSyncedEObsCache`, tombol hapus UI, serta penghapusan temuan `CLOSED` di `CacheEvictionWorker` (kini hanya memangkas notifikasi dibaca > 30 hari dan folder legacy `evidence/`).
+- **Penghapusan Cleartext HTTP**: Dihapus seluruh toleransi `http://` pada validator URL dan konfigurasi jaringan.
+
+---
+
+## [1.1.0] - 2026-12-17 — Clean HSSE.Tech Splash, Unified Feed, Floating `+` Bottom Bar & Dummy Demo Accounts
+
+### Added
+- **Clean Animated Splash Screen (`HsseSplashScreen.kt`)**:
+  - Logo SVG helm HSE hijau (`#059669`) statis berpadu setengah roda gigi charcoal 8-gigi (`#262626`) berputar mulus 360° (*GPU-accelerated*), tanpa progress bar loading, dilengkapi branding **`HSSE.Tech`** dan footer **`© 2025 HSSE.Tech • Version 1.1`** (`versionCode = 2`, `versionName = "1.1"` di `app/build.gradle.kts`).
+- **Clean Header, Rich Sidebar & 3-Item Floating `+` Bottom Bar (`LsrInspectionApp.kt`, `HsseSidebarDrawer.kt`)**:
+  - Header ringkas: tombol **Sidebar** + logo + `"HSSE Tech"` di kiri, **Notifikasi Bell** (dengan badge unread → `NotificationsQuickSheet`) dan **Profil** (foto/inisial → Settings Profil) di kanan.
+  - **Sidebar Drawer (`ModalNavigationDrawer`)**: Memusatkan seluruh modul (`Home`, `LSR Audit`, `e.Obs`, `e.Obs Tracker`, `LSR Form`, `e.Obs Form`), seluruh `Settings`, tema, bahasa `ID`/`EN`, panduan Apps Script, Support, About, dan Sign Out.
+  - **Bottom Bar 3 Tombol**: Kiri (`Feed`), Tengah **Floating Circular `+` FAB** yang otomatis menyesuaikan form **LSR** atau **e.Obs** sesuai modul Feed aktif (`resolveContextFormModule`), dan Kanan (`Dashboard`).
+- **Clean Feed & Right-Side Circular Filter (`FindingsScreen.kt`, `EObsScreen.kt`, `ActivityFilterSheet.kt`)**:
+  - Header Feed bersih dengan tombol sirkular **Refresh** dan **Filter (`🎛️`)** di sisi kanan, pill filter status (`ALL RECORDS`, `OPEN`, `IN PROGRESS`/`IN REVIEW`, `CLOSED`, `MY PIC`), serta kartu beraksen warna kiri.
+- **1-Tap Dummy Demo Accounts (`LsrViewModel.kt`, `LoginGateScreen.kt`, `EObsRepository.kt`)**:
+  - 3 akun dummy siap pakai (`inspector@hsse.demo`, `pic@hsse.demo`, `admin@hsse.demo`, sandi `demo123`) beserta auto-seed data temuan LSR, observasi e.Obs, dan notifikasi PIC lokal untuk uji alur end-to-end sebelum koneksi backend aktif.
+
+---
+
+## [2.3.0] - 2026-12-17 — HSSE Tech Unified Branding, Native e.Obs Module & Dual-Gateway (Cloudflare SaaS / Own GAS)
+
+### Added
+- **Native `e.Obs` Module di Jetpack Compose (`EObsModels.kt`, `EObsRepository.kt`, `EObsScreen.kt`, `LsrViewModel.kt`)**:
+  - **Pilihan Bebas API Gateway (`EObsGatewayMode`)**:
+    1. **Cloudflare SaaS Gateway** (`https://app.hsse.tech` atau URL Worker kustom + `client_id`, autentikasi JWT Bearer via `/api/login`, `/api/gateway`, `/api/tracker`, `/api/img?id=...`, serta `aiAssist` bawaan).
+    2. **GAS Mandiri / Own GAS** (pengguna bebas memakai URL Web App Google Apps Script `/exec` miliknya sendiri, opsional Tracker GAS URL, dan opsional Groq API Key pribadi untuk AI HSE Assist).
+  - **Alur Lengkap `e.Obs`**: Session login & device ID, Feed **All Obs** dengan pencarian + filter status + *75% infinite scroll prefetch*, formulir terstruktur **+ New Obs** (`Photo` -> `Contractor` -> `Location` -> `Date/Time` -> `Detail` + **AI HSE Assist** -> `Type of Finding` -> `Type of Hazard` -> `Severity` -> `Assign To` terfilter ketat berdasarkan perusahaan kontraktor), detail observasi (*Take Action / In Progress*, *Confirm & Rate 1–5*, *Reopen*, *Send Reminder*, *Delete*), dan dashboard analitik **Tracker** (*Close-Out Rate + Open Rate = 100%*, distribusi kontraktor & lokasi).
+- **Room Database v7 (`AppDatabase.kt`, `LsrDao.kt`)**:
+  - Penambahan entitas `EObsObservationEntity` (`eobs_observations`) dengan *composite primary key* `(tenantKey, observationId)`, indeks performa `idx_eobs_tenant_ts` & `idx_eobs_sync`, serta migrasi non-destruktif `MIGRATION_6_7` dan dukungan outbox offline per tenant/gateway.
+- **Unit Tests (`ScaleFeaturesUnitTest.kt`, `ExampleRobolectricTest.kt`)**:
+  - Penambahan cakupan test hingga **25 unit tests** (KPI math `EObsTrackerStats`, pencocokan perusahaan kontraktor `isSameCompany`, resolusi URL gambar & config `Cloudflare` vs `Own GAS`, serta paritas **34 key lokalisasi `eobs_*` / `tab_eobs`** dalam ID & EN).
+
+### Changed
+- **Unified HSSE Tech Branding, Logo & Emerald Theme (`strings.xml`, `ic_launcher_*`, `ic_hse_logo.xml`, `Color.kt`, `Theme.kt`, `HseBrandLogo.kt`, `LoginGateScreen.kt`)**:
+  - Nama aplikasi diperbarui menjadi **HSSE Tech**, dengan logo vektor dual-tone helm & industrial half-gear (**Emerald `#059669`** + **Charcoal `#262626`**), palet tema Emerald & Clean Slate (`#F8FAFC`), serta `HseBrandBadge` berbingkai emerald.
+  - Navigasi bawah diperluas menjadi 5 tab ringkas (`Home`, `e.Obs`, `Activity`, `Findings`, `Settings`) di `LsrInspectionApp.kt`, lengkap dengan pintasan `e.Obs` di `DashboardScreen.kt` dan kartu gateway di `SettingsScreen.kt`.
 
 ---
 
