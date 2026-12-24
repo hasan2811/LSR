@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -56,11 +57,14 @@ class FirebaseAuthManager(private val context: Context) {
         val savedCompany = prefs.getString("company_${user.uid}", "") ?: ""
         val savedRole = prefs.getString("role_${user.uid}", "") ?: ""
         val savedCert = prefs.getString("cert_${user.uid}", "") ?: ""
+        val savedPhoto = prefs.getString("photo_url_${user.uid}", "") ?: ""
 
         val mainPrefs = context.getSharedPreferences("lsr_prefs", Context.MODE_PRIVATE)
         val defaultCompany = if (savedCompany.isNotBlank()) savedCompany else mainPrefs.getString("company_name", "HSSE Tech Operations") ?: "HSSE Tech Operations"
         val defaultRole = if (savedRole.isNotBlank()) savedRole else mainPrefs.getString("inspector_role", "Lead HSE Inspector") ?: "Lead HSE Inspector"
         val defaultCert = if (savedCert.isNotBlank()) savedCert else mainPrefs.getString("inspector_cert", "NEBOSH / AK3 Umum") ?: "NEBOSH / AK3 Umum"
+        val rawPhoto = savedPhoto.ifBlank { user.photoUrl?.toString().orEmpty() }
+        val normalizedPhoto = EObsRepository.normalizeLh3Url(rawPhoto)
 
         return UserProfile(
             uid = user.uid,
@@ -69,7 +73,7 @@ class FirebaseAuthManager(private val context: Context) {
             company = defaultCompany,
             role = defaultRole,
             certification = defaultCert,
-            photoUrl = user.photoUrl?.toString().orEmpty(),
+            photoUrl = normalizedPhoto,
             isEmailVerified = user.isEmailVerified,
             creationTime = user.metadata?.creationTimestamp ?: System.currentTimeMillis()
         )
@@ -198,15 +202,42 @@ class FirebaseAuthManager(private val context: Context) {
         saveProfileToMainPrefs(updated)
     }
 
+    fun updateProfilePhoto(photoUrl: String) {
+        val current = _currentUser.value ?: return
+        val normalized = EObsRepository.normalizeLh3Url(photoUrl)
+        val updated = current.copy(photoUrl = normalized)
+        prefs.edit().putString("photo_url_${current.uid}", normalized).apply()
+        _currentUser.value = updated
+        saveProfileToMainPrefs(updated)
+        if (normalized.startsWith("https://", ignoreCase = true)) {
+            runCatching {
+                val fbUser = auth.currentUser
+                if (fbUser != null) {
+                    fbUser.updateProfile(
+                        UserProfileChangeRequest.Builder()
+                            .setPhotoUri(Uri.parse(normalized))
+                            .build()
+                    )
+                }
+            }
+        }
+    }
+
     fun loginDirectly(profile: UserProfile) {
-        _currentUser.value = profile
+        val savedPhoto = prefs.getString("photo_url_${profile.uid}", "").orEmpty()
+        val resolvedPhoto = EObsRepository.normalizeLh3Url(profile.photoUrl.ifBlank { savedPhoto })
+        val normalizedProfile = profile.copy(photoUrl = resolvedPhoto)
+        _currentUser.value = normalizedProfile
         prefs.edit().apply {
-            putString("company_${profile.uid}", profile.company)
-            putString("role_${profile.uid}", profile.role)
-            putString("cert_${profile.uid}", profile.certification)
+            putString("company_${normalizedProfile.uid}", normalizedProfile.company)
+            putString("role_${normalizedProfile.uid}", normalizedProfile.role)
+            putString("cert_${normalizedProfile.uid}", normalizedProfile.certification)
+            if (resolvedPhoto.isNotBlank()) {
+                putString("photo_url_${normalizedProfile.uid}", resolvedPhoto)
+            }
             apply()
         }
-        saveProfileToMainPrefs(profile)
+        saveProfileToMainPrefs(normalizedProfile)
     }
 
     fun signOut() {
@@ -329,6 +360,7 @@ class FirebaseAuthManager(private val context: Context) {
             putString("inspector_cert", profile.certification)
             putString("inspector_email", profile.email)
             putString("inspector_uid", profile.uid)
+            putString("inspector_photo_url", profile.photoUrl)
             apply()
         }
     }

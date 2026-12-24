@@ -30,6 +30,21 @@ import com.example.data.DateRangeFilter
 import com.example.ui.theme.DarkNavySurface
 import com.example.ui.theme.SafetyBlue
 import com.example.ui.theme.SafetyTeal
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+internal fun formatCustomDateRangeLabel(
+    startMs: Long?,
+    endMs: Long?,
+    fallback: String
+): String {
+    if (startMs == null && endMs == null) return fallback
+    val fmt = SimpleDateFormat("dd MMM yy", Locale.getDefault())
+    val s = startMs?.let { fmt.format(Date(it)) } ?: "..."
+    val e = endMs?.let { fmt.format(Date(it)) } ?: s
+    return if (s == e) s else "$s - $e"
+}
 
 @Composable
 fun SleekSearchFilterBar(
@@ -168,10 +183,21 @@ fun ActiveFilterSummaryStrip(
                 DateRangeFilter.TODAY -> AppStrings.get("filter_date_today", language)
                 DateRangeFilter.LAST_7_DAYS -> AppStrings.get("filter_date_7d", language)
                 DateRangeFilter.LAST_30_DAYS -> AppStrings.get("filter_date_30d", language)
+                DateRangeFilter.CUSTOM -> formatCustomDateRangeLabel(
+                    criteria.customStartDateMs,
+                    criteria.customEndDateMs,
+                    AppStrings.get("filter_date_custom", language)
+                )
                 else -> ""
             }
             ActivePill(label = "📅 $dateLabel") {
-                onUpdate(criteria.copy(dateRange = DateRangeFilter.ALL))
+                onUpdate(
+                    criteria.copy(
+                        dateRange = DateRangeFilter.ALL,
+                        customStartDateMs = null,
+                        customEndDateMs = null
+                    )
+                )
             }
         }
         if (criteria.userName.isNotBlank()) {
@@ -238,7 +264,7 @@ private fun ActivePill(label: String, onRemove: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActivityFilterBottomSheet(
     language: AppLanguage,
@@ -251,11 +277,20 @@ fun ActivityFilterBottomSheet(
     onDismiss: () -> Unit,
     searchQuery: String = "",
     onSearchQueryChange: ((String) -> Unit)? = null,
-    searchPlaceholder: String = AppStrings.get("feed_search_placeholder", language)
+    searchPlaceholder: String = AppStrings.get("feed_search_placeholder", language),
+    primaryScopeFilter: String? = null,
+    onPrimaryScopeFilterChange: ((String) -> Unit)? = null
 ) {
+    val isId = language == AppLanguage.ID
     var draft by remember(currentCriteria) { mutableStateOf(currentCriteria) }
     var draftSearch by remember(searchQuery) { mutableStateOf(searchQuery) }
+    var draftScope by remember(primaryScopeFilter) { mutableStateOf(primaryScopeFilter ?: "ALL") }
+    var showDateRangePicker by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val totalDraftCount = draft.activeCount +
+        (if (draftSearch.isNotBlank()) 1 else 0) +
+        (if (onPrimaryScopeFilterChange != null && draftScope != "ALL") 1 else 0)
+    val allLabel = AppStrings.get("filter_all", language)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -301,7 +336,7 @@ fun ActivityFilterBottomSheet(
                         color = SafetyTeal.copy(alpha = 0.2f)
                     ) {
                         Text(
-                            text = "${draft.activeCount}",
+                            text = "$totalDraftCount",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = SafetyTeal,
@@ -314,9 +349,9 @@ fun ActivityFilterBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 430.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (onSearchQueryChange != null) {
                     OutlinedTextField(
@@ -337,126 +372,168 @@ fun ActivityFilterBottomSheet(
                     )
                 }
 
-                // 1. Date Range
-                FilterSectionBlock(title = AppStrings.get("filter_date_label", language), icon = Icons.Default.DateRange) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val dateOptions = listOf(
-                            DateRangeFilter.ALL to AppStrings.get("filter_date_all", language),
-                            DateRangeFilter.TODAY to AppStrings.get("filter_date_today", language),
-                            DateRangeFilter.LAST_7_DAYS to AppStrings.get("filter_date_7d", language),
-                            DateRangeFilter.LAST_30_DAYS to AppStrings.get("filter_date_30d", language)
+                // 0. Module / Scope Dropdown
+                if (onPrimaryScopeFilterChange != null) {
+                    val scopeOptions = remember(isId) {
+                        listOf(
+                            SleekPickerOption("ALL", if (isId) "Semua (e.Obs & LSR)" else "All (e.Obs & LSR)"),
+                            SleekPickerOption("EOBS", "e.Obs"),
+                            SleekPickerOption("LSR", "LSR"),
+                            SleekPickerOption("NEARMISS", "Nearmiss (NM)")
                         )
-                        dateOptions.forEach { (mode, label) ->
-                            SelectableDarkPill(
-                                label = label,
-                                selected = draft.dateRange == mode,
-                                onClick = { draft = draft.copy(dateRange = mode) }
+                    }
+                    SleekDropdownField(
+                        label = if (isId) "Scope / Modul" else "Scope / Module",
+                        value = draftScope,
+                        options = scopeOptions,
+                        onValueChange = { draftScope = it },
+                        leadingIcon = Icons.Default.FilterList,
+                        accentColor = SafetyTeal,
+                        searchable = false
+                    )
+                }
+
+                // 1. Date Range Dropdown + Calendar Picker Action
+                val customLabelText = if (draft.dateRange == DateRangeFilter.CUSTOM) {
+                    formatCustomDateRangeLabel(
+                        draft.customStartDateMs,
+                        draft.customEndDateMs,
+                        AppStrings.get("filter_date_custom", language)
+                    )
+                } else {
+                    AppStrings.get("filter_date_custom", language)
+                }
+                val dateDropdownOptions = remember(language, customLabelText) {
+                    listOf(
+                        SleekPickerOption(DateRangeFilter.ALL.name, AppStrings.get("filter_date_all", language)),
+                        SleekPickerOption(DateRangeFilter.TODAY.name, AppStrings.get("filter_date_today", language)),
+                        SleekPickerOption(DateRangeFilter.LAST_7_DAYS.name, AppStrings.get("filter_date_7d", language)),
+                        SleekPickerOption(DateRangeFilter.LAST_30_DAYS.name, AppStrings.get("filter_date_30d", language)),
+                        SleekPickerOption(DateRangeFilter.CUSTOM.name, customLabelText)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    SleekDropdownField(
+                        label = AppStrings.get("filter_date_label", language),
+                        value = draft.dateRange.name,
+                        options = dateDropdownOptions,
+                        onValueChange = { picked ->
+                            if (picked == DateRangeFilter.CUSTOM.name) {
+                                showDateRangePicker = true
+                            } else {
+                                val mode = runCatching { DateRangeFilter.valueOf(picked) }
+                                    .getOrDefault(DateRangeFilter.ALL)
+                                draft = draft.copy(
+                                    dateRange = mode,
+                                    customStartDateMs = null,
+                                    customEndDateMs = null
+                                )
+                            }
+                        },
+                        leadingIcon = Icons.Default.DateRange,
+                        accentColor = SafetyBlue,
+                        searchable = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = { showDateRangePicker = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (draft.dateRange == DateRangeFilter.CUSTOM) SafetyBlue else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (draft.dateRange == DateRangeFilter.CUSTOM) SafetyBlue else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        ),
+                        modifier = Modifier.size(50.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = AppStrings.get("filter_date_pick_range", language),
+                                tint = if (draft.dateRange == DateRangeFilter.CUSTOM) Color.White else SafetyBlue,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
                 }
 
-                // 2. User / Inspector / PIC
+                // 2. User / Inspector / PIC Dropdown
                 if (availableUsers.isNotEmpty()) {
-                    FilterSectionBlock(title = AppStrings.get("filter_user_label", language), icon = Icons.Default.Person) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SelectableDarkPill(
-                                label = AppStrings.get("filter_all", language),
-                                selected = draft.userName.isBlank(),
-                                onClick = { draft = draft.copy(userName = "") }
-                            )
-                            availableUsers.forEach { u ->
-                                SelectableDarkPill(
-                                    label = u,
-                                    selected = draft.userName.equals(u, ignoreCase = true),
-                                    onClick = {
-                                        draft = draft.copy(userName = if (draft.userName.equals(u, ignoreCase = true)) "" else u)
-                                    }
-                                )
-                            }
-                        }
+                    val userOptions = remember(availableUsers, allLabel) {
+                        listOf(SleekPickerOption("__ALL__", allLabel)) +
+                            availableUsers.map { SleekPickerOption(it, it) }
                     }
+                    SleekDropdownField(
+                        label = AppStrings.get("filter_user_label", language),
+                        value = draft.userName.ifBlank { "__ALL__" },
+                        options = userOptions,
+                        onValueChange = { picked ->
+                            draft = draft.copy(userName = if (picked == "__ALL__") "" else picked)
+                        },
+                        leadingIcon = Icons.Default.Person,
+                        accentColor = SafetyBlue,
+                        searchable = availableUsers.size > 6
+                    )
                 }
 
-                // 3. LSR Rule Type
+                // 3. LSR Rule Type Dropdown
                 if (availableLsrTypes.isNotEmpty()) {
-                    FilterSectionBlock(title = AppStrings.get("filter_lsr_label", language), icon = Icons.Default.Security) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SelectableDarkPill(
-                                label = AppStrings.get("filter_all", language),
-                                selected = draft.lsrType.isBlank(),
-                                onClick = { draft = draft.copy(lsrType = "") }
-                            )
-                            availableLsrTypes.forEach { lsr ->
-                                SelectableDarkPill(
-                                    label = lsr,
-                                    selected = draft.lsrType.equals(lsr, ignoreCase = true),
-                                    onClick = {
-                                        draft = draft.copy(lsrType = if (draft.lsrType.equals(lsr, ignoreCase = true)) "" else lsr)
-                                    }
-                                )
-                            }
-                        }
+                    val lsrOptions = remember(availableLsrTypes, allLabel) {
+                        listOf(SleekPickerOption("__ALL__", allLabel)) +
+                            availableLsrTypes.map { SleekPickerOption(it, it) }
                     }
+                    SleekDropdownField(
+                        label = AppStrings.get("filter_lsr_label", language),
+                        value = draft.lsrType.ifBlank { "__ALL__" },
+                        options = lsrOptions,
+                        onValueChange = { picked ->
+                            draft = draft.copy(lsrType = if (picked == "__ALL__") "" else picked)
+                        },
+                        leadingIcon = Icons.Default.Security,
+                        accentColor = SafetyBlue,
+                        searchable = availableLsrTypes.size > 6
+                    )
                 }
 
-                // 4. Company
+                // 4. Company Dropdown
                 if (availableCompanies.isNotEmpty()) {
-                    FilterSectionBlock(title = AppStrings.get("filter_company_label", language), icon = Icons.Default.Business) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SelectableDarkPill(
-                                label = AppStrings.get("filter_all", language),
-                                selected = draft.company.isBlank(),
-                                onClick = { draft = draft.copy(company = "") }
-                            )
-                            availableCompanies.forEach { comp ->
-                                SelectableDarkPill(
-                                    label = comp,
-                                    selected = draft.company.equals(comp, ignoreCase = true),
-                                    onClick = {
-                                        draft = draft.copy(company = if (draft.company.equals(comp, ignoreCase = true)) "" else comp)
-                                    }
-                                )
-                            }
-                        }
+                    val companyOptions = remember(availableCompanies, allLabel) {
+                        listOf(SleekPickerOption("__ALL__", allLabel)) +
+                            availableCompanies.map { SleekPickerOption(it, it) }
                     }
+                    SleekDropdownField(
+                        label = AppStrings.get("filter_company_label", language),
+                        value = draft.company.ifBlank { "__ALL__" },
+                        options = companyOptions,
+                        onValueChange = { picked ->
+                            draft = draft.copy(company = if (picked == "__ALL__") "" else picked)
+                        },
+                        leadingIcon = Icons.Default.Business,
+                        accentColor = SafetyBlue,
+                        searchable = availableCompanies.size > 6
+                    )
                 }
 
-                // 5. Location
+                // 5. Location Dropdown
                 if (availableLocations.isNotEmpty()) {
-                    FilterSectionBlock(title = AppStrings.get("filter_location_label", language), icon = Icons.Default.LocationOn) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SelectableDarkPill(
-                                label = AppStrings.get("filter_all", language),
-                                selected = draft.location.isBlank(),
-                                onClick = { draft = draft.copy(location = "") }
-                            )
-                            availableLocations.forEach { loc ->
-                                SelectableDarkPill(
-                                    label = loc,
-                                    selected = draft.location.equals(loc, ignoreCase = true),
-                                    onClick = {
-                                        draft = draft.copy(location = if (draft.location.equals(loc, ignoreCase = true)) "" else loc)
-                                    }
-                                )
-                            }
-                        }
+                    val locationOptions = remember(availableLocations, allLabel) {
+                        listOf(SleekPickerOption("__ALL__", allLabel)) +
+                            availableLocations.map { SleekPickerOption(it, it) }
                     }
+                    SleekDropdownField(
+                        label = AppStrings.get("filter_location_label", language),
+                        value = draft.location.ifBlank { "__ALL__" },
+                        options = locationOptions,
+                        onValueChange = { picked ->
+                            draft = draft.copy(location = if (picked == "__ALL__") "" else picked)
+                        },
+                        leadingIcon = Icons.Default.LocationOn,
+                        accentColor = SafetyBlue,
+                        searchable = availableLocations.size > 6
+                    )
                 }
             }
 
@@ -470,6 +547,7 @@ fun ActivityFilterBottomSheet(
                     onClick = {
                         draft = ActivityFilterCriteria()
                         draftSearch = ""
+                        draftScope = "ALL"
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -484,6 +562,7 @@ fun ActivityFilterBottomSheet(
                 Button(
                     onClick = {
                         onSearchQueryChange?.invoke(draftSearch)
+                        onPrimaryScopeFilterChange?.invoke(draftScope)
                         onApply(draft)
                         onDismiss()
                     },
@@ -504,54 +583,145 @@ fun ActivityFilterBottomSheet(
             }
         }
     }
-}
 
-@Composable
-private fun FilterSectionBlock(
-    title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    content: @Composable () -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = SafetyBlue, modifier = Modifier.size(16.dp))
-            Text(
-                text = title,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        content()
+    if (showDateRangePicker) {
+        ActivityDateRangePickerDialog(
+            language = language,
+            initialStartMs = draft.customStartDateMs,
+            initialEndMs = draft.customEndDateMs,
+            onDismiss = { showDateRangePicker = false },
+            onConfirm = { startMs, endMs ->
+                draft = draft.copy(
+                    dateRange = DateRangeFilter.CUSTOM,
+                    customStartDateMs = startMs,
+                    customEndDateMs = endMs
+                )
+                showDateRangePicker = false
+            }
+        )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectableDarkPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
+fun ActivityDateRangePickerDialog(
+    language: AppLanguage,
+    initialStartMs: Long?,
+    initialEndMs: Long?,
+    onDismiss: () -> Unit,
+    onConfirm: (startMs: Long, endMs: Long) -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) DarkNavySurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(
-            1.dp,
-            if (selected) DarkNavySurface else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        )
+    val isId = language == AppLanguage.ID
+    val pickerState = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = initialStartMs,
+        initialSelectedEndDateMillis = initialEndMs?.let { it - 86_399_999L }?.coerceAtLeast(initialStartMs ?: 0L)
+    )
+    val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val start = pickerState.selectedStartDateMillis ?: return@TextButton
+                    val endRaw = pickerState.selectedEndDateMillis ?: start
+                    val minDate = minOf(start, endRaw)
+                    val maxDateEndOfDay = maxOf(start, endRaw) + 86_399_999L
+                    onConfirm(minDate, maxDateEndOfDay)
+                },
+                enabled = pickerState.selectedStartDateMillis != null
+            ) {
+                Text(
+                    text = AppStrings.get("filter_apply_btn", language),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AppStrings.get("cancel_btn", language))
+            }
+        }
     ) {
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        DateRangePicker(
+            state = pickerState,
+            showModeToggle = false,
+            title = {
+                Text(
+                    text = AppStrings.get("filter_date_pick_range", language),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 6.dp)
+                )
+            },
+            headline = {
+                val startText = pickerState.selectedStartDateMillis?.let { dateFmt.format(Date(it)) }
+                    ?: (if (isId) "Tanggal Mulai" else "Start Date")
+                val endText = pickerState.selectedEndDateMillis?.let { dateFmt.format(Date(it)) }
+                    ?: (if (isId) "Tanggal Akhir" else "End Date")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (pickerState.selectedStartDateMillis != null) SafetyBlue.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (pickerState.selectedStartDateMillis != null) SafetyBlue.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = startText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pickerState.selectedStartDateMillis != null) SafetyBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                    Text(
+                        text = "–",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (pickerState.selectedEndDateMillis != null) SafetyBlue.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (pickerState.selectedEndDateMillis != null) SafetyBlue.copy(alpha = 0.4f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = endText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (pickerState.selectedEndDateMillis != null) SafetyBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(450.dp)
         )
     }
 }

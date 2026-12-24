@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,10 +57,13 @@ import coil.compose.AsyncImage
 import com.example.data.*
 import com.example.security.LocationCheckResult
 import com.example.security.LocationGuard
+import com.example.ui.components.CameraXCaptureDialog
 import com.example.ui.components.HsseSidebarDrawerContent
 import com.example.ui.components.HseBrandBadge
 import com.example.ui.components.HseBrandLogo
 import com.example.ui.components.NotificationsQuickSheet
+import com.example.ui.components.SleekDropdownField
+import com.example.ui.components.SleekPickerOption
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import kotlinx.coroutines.flow.collectLatest
@@ -97,8 +100,8 @@ fun LsrInspectionApp(
     val selectedCategories by viewModel.selectedCategories.collectAsState()
     val availableCategories by viewModel.availableCategories.collectAsState()
     val isInspecting by viewModel.isInspecting.collectAsState()
-    val currentIndex by viewModel.currentIndex.collectAsState()
     val activeAnswers by viewModel.activeAnswers.collectAsState()
+    val activeAnswerPhotos by viewModel.activeAnswerPhotos.collectAsState()
     val historyRecords by viewModel.historyRecords.collectAsState()
     val findings by viewModel.findings.collectAsState()
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsState()
@@ -110,6 +113,7 @@ fun LsrInspectionApp(
 
     val inspectorName by viewModel.inspectorName.collectAsState()
     val area by viewModel.area.collectAsState()
+    val inspectionCompany by viewModel.inspectionCompany.collectAsState()
     val companyName by viewModel.companyName.collectAsState()
     val inspectorRole by viewModel.inspectorRole.collectAsState()
     val inspectorCert by viewModel.inspectorCert.collectAsState()
@@ -164,9 +168,14 @@ fun LsrInspectionApp(
     val isAuthLoading by viewModel.isAuthLoading.collectAsState()
     val authErrorMessage by viewModel.authErrorMessage.collectAsState()
     val projectSetupConfig by viewModel.projectSetupConfig.collectAsState()
+    val activeBackendTier by viewModel.activeBackendTier.collectAsState()
     val hasCompletedOnboarding by viewModel.hasCompletedOnboarding.collectAsState()
     val showGetStarted by viewModel.showGetStarted.collectAsState()
 
+    var activityPrimaryScope by remember { mutableStateOf("ALL") } // ALL, EOBS, LSR, NEARMISS
+    var selectedObsForDetail by remember { mutableStateOf<EObsObservationEntity?>(null) }
+    var selectedFindingForDetail by remember { mutableStateOf<FindingItem?>(null) }
+    var showFormChooserSheet by remember { mutableStateOf(false) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var showProjectSelectDialog by remember { mutableStateOf(false) }
     var showChecklistManagerDialog by remember { mutableStateOf(false) }
@@ -183,12 +192,15 @@ fun LsrInspectionApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* Permission result handled gracefully by NotificationHelper */ }
 
-    // Count open issues across LSR + e.Obs for the generalized Feed badge
+    // Count open issues across LSR + negative e.Obs (exclude Positive/Safe observations)
     val openFindingsCount = remember(findings) {
         findings.count { !it.status.equals("CLOSED", ignoreCase = true) }
     }
     val openEObsCount = remember(eobsObservations) {
-        eobsObservations.count { !it.status.equals("Closed", ignoreCase = true) }
+        eobsObservations.count {
+            !EObsMasterSettings.isPositiveFindingType(it.typeOfFinding) &&
+                !it.status.equals("Closed", ignoreCase = true)
+        }
     }
     val totalOpenIssuesCount = openFindingsCount + openEObsCount
 
@@ -199,9 +211,12 @@ fun LsrInspectionApp(
         }
     }
 
-    // Request Android 13+ notification permission once logged in
+    // Reset detail overlays on sign out + Request Android 13+ notification permission once logged in
     LaunchedEffect(currentUser?.uid) {
-        if (currentUser != null && !requestedNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (currentUser == null) {
+            selectedObsForDetail = null
+            selectedFindingForDetail = null
+        } else if (!requestedNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -238,6 +253,7 @@ fun LsrInspectionApp(
                     firestoreUsers = firestoreUsers,
                     firestoreProjects = firestoreProjects,
                     projectSetupConfig = projectSetupConfig,
+                    activeBackendTier = activeBackendTier,
                     onChangeProject = { viewModel.reopenGetStarted() },
                     onLogin = { email, pass ->
                         viewModel.login(email, pass)
@@ -274,23 +290,33 @@ fun LsrInspectionApp(
         return
     }
 
-    val isFullScreenForm = isInspecting || isCreatingEObs
+    val currentActiveObs = remember(selectedObsForDetail, eobsObservations) {
+        selectedObsForDetail?.let { sel ->
+            eobsObservations.find { it.observationId == sel.observationId } ?: sel
+        }
+    }
+    val currentActiveFinding = remember(selectedFindingForDetail, findings) {
+        selectedFindingForDetail?.let { sel ->
+            findings.find { it.id == sel.id } ?: sel
+        }
+    }
+
+    val isFullScreenForm = isInspecting || isCreatingEObs || currentActiveObs != null || currentActiveFinding != null
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !isFullScreenForm,
-        drawerContent = { HsseSidebarDrawerContent(
+        drawerContent = {
+            HsseSidebarDrawerContent(
                 language = appLanguage,
-                currentUser = currentUser,
-                inspectorName = inspectorName,
-                companyName = companyName,
-                inspectorRole = inspectorRole,
                 activeProject = activeProject,
                 currentTab = currentTab,
                 openFindingsCount = openFindingsCount,
                 openEObsCount = openEObsCount,
-                checklistCount = checklistItems.size,
-                themeMode = appThemeMode,
+                currentUser = currentUser,
+                inspectorName = inspectorName,
+                inspectorRole = inspectorRole,
+                companyName = companyName,
                 onCloseDrawer = { drawerScope.launch { drawerState.close() } },
                 onSelectActivity = {
                     viewModel.selectTab(AppNavTab.FEED)
@@ -300,43 +326,13 @@ fun LsrInspectionApp(
                     viewModel.selectTab(AppNavTab.DASHBOARD)
                     drawerScope.launch { drawerState.close() }
                 },
-                onSelectLsrRecap = {
-                    viewModel.selectTab(AppNavTab.LSR_RECAP)
-                    drawerScope.launch { drawerState.close() }
-                },
-                onOpenEObsTracker = {
-                    viewModel.openEObsTracker()
-                    drawerScope.launch { drawerState.close() }
-                },
-                onSelectVerifyIntegrity = {
-                    viewModel.selectTab(AppNavTab.INTEGRITY)
-                    drawerScope.launch { drawerState.close() }
-                },
-                onStartLsrForm = {
-                    drawerScope.launch { drawerState.close() }
-                    viewModel.startInspection()
-                },
-                onStartEObsForm = {
-                    drawerScope.launch { drawerState.close() }
-                    viewModel.openEObsForm()
-                },
-                onOpenProjectDialog = {
-                    drawerScope.launch { drawerState.close() }
-                    showProjectSelectDialog = true
-                },
                 onOpenSettingsSection = { sec ->
                     viewModel.openSettingsSection(sec)
                     drawerScope.launch { drawerState.close() }
                 },
-                onThemeModeChange = { viewModel.setAppThemeMode(it) },
-                onToggleLanguage = { viewModel.toggleLanguage() },
-                onOpenGasGuide = {
+                onOpenProfile = {
+                    viewModel.openSettingsSection(SettingsSection.PROFILE)
                     drawerScope.launch { drawerState.close() }
-                    showGasGuideDialog = true
-                },
-                onSignOut = {
-                    drawerScope.launch { drawerState.close() }
-                    viewModel.signOut()
                 }
             )
         }
@@ -358,7 +354,22 @@ fun LsrInspectionApp(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Left: Sidebar Trigger + "HSSE Tech"
+                        // Left: Sidebar Trigger + Active Page Title (Clean Native Header without logo/app brand)
+                        val headerTitle = when (currentTab) {
+                            AppNavTab.DASHBOARD -> AppStrings.get("tab_dashboard", appLanguage)
+                            AppNavTab.SETTINGS -> when (settingsSection) {
+                                SettingsSection.HUB -> AppStrings.get("profile_menu_settings", appLanguage)
+                                SettingsSection.PROFILE -> AppStrings.get("settings_profile_title", appLanguage)
+                                SettingsSection.MODULES -> AppStrings.get("settings_modules_title", appLanguage)
+                                SettingsSection.CLOUD -> AppStrings.get("settings_cloud_title", appLanguage)
+                                SettingsSection.NOTIFICATIONS -> AppStrings.get("settings_notifications_title", appLanguage)
+                                SettingsSection.SUPPORT -> AppStrings.get("settings_support_title", appLanguage)
+                                SettingsSection.ABOUT -> AppStrings.get("settings_about_title", appLanguage)
+                            }
+                            AppNavTab.LSR_RECAP -> if (appLanguage == AppLanguage.ID) "Rekap LSR" else "LSR Recap"
+                            AppNavTab.INTEGRITY -> if (appLanguage == AppLanguage.ID) "Verifikasi Integritas" else "Verify Integrity"
+                            else -> AppStrings.get("tab_feed", appLanguage)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -370,10 +381,8 @@ fun LsrInspectionApp(
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            HseBrandLogo(size = 26.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = AppStrings.get("header_brand", appLanguage),
+                                text = headerTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -426,9 +435,16 @@ fun LsrInspectionApp(
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        if (!currentUser?.photoUrl.isNullOrBlank()) {
+                                        val rawTopAvatar = currentUser?.photoUrl.orEmpty()
+                                        val normalizedTopAvatar = EObsRepository.normalizeLh3Url(rawTopAvatar)
+                                        if (normalizedTopAvatar.isNotBlank()) {
+                                            val avatarModel: Any = if (normalizedTopAvatar.startsWith("/")) {
+                                                java.io.File(normalizedTopAvatar)
+                                            } else {
+                                                normalizedTopAvatar
+                                            }
                                             AsyncImage(
-                                                model = currentUser!!.photoUrl,
+                                                model = avatarModel,
                                                 contentDescription = profileName,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -492,10 +508,16 @@ fun LsrInspectionApp(
             if (!isFullScreenForm) {
                 val isFeedSelected = currentTab == AppNavTab.FEED
                 val isDashSelected = currentTab == AppNavTab.DASHBOARD
-                val isEObsContext = activeFeedModule == FeedModule.EOBS
-                val feedAccent = if (isEObsContext) BrandEmerald else SafetyBlue
-                val formBg = if (isEObsContext) BrandEmerald else SafetyBlue
-                val formLabel = if (isEObsContext) AppStrings.get("form_eobs_btn", appLanguage) else AppStrings.get("form_lsr_btn", appLanguage)
+                val isLsrContext = when {
+                    currentTab == AppNavTab.LSR_RECAP -> true
+                    currentTab == AppNavTab.FEED -> activityPrimaryScope == "LSR" || activeFeedModule == FeedModule.LSR
+                    else -> false
+                }
+                val isDirectEObsContext = currentTab == AppNavTab.FEED &&
+                    (activityPrimaryScope == "EOBS" || activityPrimaryScope == "NEARMISS")
+                val feedAccent = if (isLsrContext) SafetyBlue else BrandEmerald
+                val formBg = if (isLsrContext) SafetyBlue else BrandEmerald
+                val formLabel = if (isLsrContext) AppStrings.get("form_lsr_btn", appLanguage) else AppStrings.get("form_eobs_btn", appLanguage)
 
                 Box(
                     modifier = Modifier
@@ -560,7 +582,7 @@ fun LsrInspectionApp(
                                 }
                             }
 
-                            // Center spacer under floating '+' FAB (Clean: no brand label underneath)
+                            // Center spacer under floating '+' FAB
                             Spacer(modifier = Modifier.weight(0.75f))
 
                             // Right: Dashboard
@@ -593,9 +615,15 @@ fun LsrInspectionApp(
                         }
                     }
 
-                    // Prominent Floating Center '+' Form Button (Rounded & Clean, no text under)
+                    // Prominent Floating Center '+' Form Button (Adaptive: LSR / e.Obs / 2-Option Chooser)
                     Surface(
-                        onClick = { viewModel.openContextForm() },
+                        onClick = {
+                            when {
+                                isLsrContext -> viewModel.startInspection()
+                                isDirectEObsContext -> viewModel.openEObsForm()
+                                else -> showFormChooserSheet = true
+                            }
+                        },
                         shape = CircleShape,
                         color = formBg,
                         border = BorderStroke(4.dp, MaterialTheme.colorScheme.surface),
@@ -604,6 +632,7 @@ fun LsrInspectionApp(
                             .align(Alignment.TopCenter)
                             .offset(y = (-18).dp)
                             .size(58.dp)
+                            .testTag("btn_center_plus_form")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -630,6 +659,8 @@ fun LsrInspectionApp(
                 targetState = when {
                     isInspecting && filteredChecklistItems.isNotEmpty() -> 1
                     isCreatingEObs -> 2
+                    currentActiveObs != null -> 3
+                    currentActiveFinding != null -> 4
                     else -> 0
                 },
                 transitionSpec = {
@@ -640,46 +671,58 @@ fun LsrInspectionApp(
             ) { screenState ->
                 when (screenState) {
                     1 -> {
-                    val safeIndex = currentIndex.coerceIn(0, filteredChecklistItems.lastIndex)
-                    val currentQuestion = filteredChecklistItems[safeIndex]
-                    val currentAnswerData = activeAnswers[currentQuestion.id] ?: AnswerData(currentQuestion.id, AnswerType.UNANSWERED, "")
-
-                    SurveyView(
-                        language = appLanguage,
-                        checklistItems = filteredChecklistItems,
-                        activeAnswers = activeAnswers,
-                        currentQuestion = currentQuestion,
-                        answerData = currentAnswerData,
-                        teamRoster = teamRoster,
-                        currentIndex = safeIndex,
-                        totalQuestions = filteredChecklistItems.size,
-                        inspectorInitials = if (inspectorName.isNotBlank()) inspectorName.take(2).uppercase() else "IN",
-                        onSelectQuestionIndex = { idx -> viewModel.selectQuestionIndex(idx) },
-                        hapticFeedbackEnabled = hapticFeedbackEnabled,
-                        onAnswerSelected = { type ->
-                            viewModel.updateAnswer(currentQuestion.id, type, currentAnswerData.notes)
-                        },
-                        onNotesChanged = { notes ->
-                            viewModel.updateAnswer(currentQuestion.id, currentAnswerData.answer, notes)
-                        },
-                        onPicSelected = { member ->
-                            viewModel.setPicForQuestion(currentQuestion.id, member)
-                        },
-                        onPrevClicked = { viewModel.prevQuestion() },
-                        onNextClicked = {
-                            if (safeIndex >= filteredChecklistItems.lastIndex) {
-                                showSubmitConfirmationDialog = true
-                            } else {
-                                viewModel.nextQuestion()
-                            }
-                        },
-                        onSaveDraft = { viewModel.saveDraft() },
-                        onBackClicked = { viewModel.exitInspection() },
-                        nextQuestionPreview = if (safeIndex < filteredChecklistItems.lastIndex) {
-                            filteredChecklistItems[safeIndex + 1]
-                        } else null,
-                        onPreviewClicked = { viewModel.nextQuestion() }
-                    )
+                        val lsrLocationOptions = remember(activeProject, eobsMasterSettings) {
+                            (activeProject?.customLocations.orEmpty().ifEmpty { eobsMasterSettings.locations })
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                        }
+                        val lsrCompanyOptions = remember(activeProject, eobsMasterSettings, combinedTeamRoster) {
+                            (activeProject?.customCompanies.orEmpty().ifEmpty { eobsMasterSettings.contractors } +
+                                combinedTeamRoster.map { it.department })
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                        }
+                        SurveyView(
+                            language = appLanguage,
+                            checklistItems = filteredChecklistItems,
+                            activeAnswers = activeAnswers,
+                            activeAnswerPhotos = activeAnswerPhotos,
+                            area = area,
+                            availableLocations = lsrLocationOptions,
+                            onAreaChange = { newArea ->
+                                viewModel.setInspectorDetails(inspectorName, newArea)
+                            },
+                            company = inspectionCompany,
+                            availableCompanies = lsrCompanyOptions,
+                            onCompanyChange = { newCompany ->
+                                viewModel.setInspectionCompany(newCompany)
+                            },
+                            teamRoster = combinedTeamRoster.ifEmpty { teamRoster },
+                            inspectorInitials = if (inspectorName.isNotBlank()) inspectorName.take(2).uppercase() else "IN",
+                            hapticFeedbackEnabled = hapticFeedbackEnabled,
+                            onAnswerSelected = { itemId, type ->
+                                val curNotes = activeAnswers[itemId]?.notes.orEmpty()
+                                viewModel.updateAnswer(itemId, type, curNotes)
+                            },
+                            onNotesChanged = { itemId, notes ->
+                                val curAns = activeAnswers[itemId]?.answer ?: AnswerType.UNANSWERED
+                                viewModel.updateAnswer(itemId, curAns, notes)
+                            },
+                            onPicSelected = { itemId, member ->
+                                viewModel.setPicForQuestion(itemId, member)
+                            },
+                            onAttachQuestionPhoto = { itemId, captured ->
+                                viewModel.attachSurveyQuestionPhoto(itemId, captured)
+                            },
+                            onClearQuestionPhoto = { itemId ->
+                                viewModel.clearSurveyQuestionPhoto(itemId)
+                            },
+                            onSaveDraft = { viewModel.saveDraft() },
+                            onBackClicked = { viewModel.exitInspection() },
+                            onSubmitClicked = { showSubmitConfirmationDialog = true }
+                        )
                     }
                     2 -> {
                         // Full-screen e.Obs New Observation Form
@@ -752,6 +795,59 @@ fun LsrInspectionApp(
                             )
                         }
                     }
+                    3 -> {
+                        currentActiveObs?.let { obs ->
+                            EObsDetailScreen(
+                                language = appLanguage,
+                                gatewayConfig = eobsGatewayConfig,
+                                eobsToken = eobsToken,
+                                observation = obs,
+                                currentUserName = (eobsUser?.name?.takeIf { it.isNotBlank() } ?: inspectorName).ifBlank { currentUser?.displayName.orEmpty() },
+                                isSubmitting = eobsIsSubmitting,
+                                onDismiss = { selectedObsForDetail = null },
+                                onUpdateAction = { newStatus, notes, rating, captured ->
+                                    viewModel.updateEObsObservationAction(obs, newStatus, notes, rating, captured) {
+                                        selectedObsForDetail = null
+                                    }
+                                },
+                                onSendReminder = { viewModel.sendEObsReminder(obs.observationId) }
+                            )
+                        }
+                    }
+                    4 -> {
+                        currentActiveFinding?.let { finding ->
+                            FindingDetailScreen(
+                                language = appLanguage,
+                                finding = finding,
+                                teamRoster = combinedTeamRoster.ifEmpty { teamRoster },
+                                actionLogsFlow = viewModel.getActionLogsFlow(finding.id),
+                                canManageFinding = viewModel.canManageOrVerifyFinding(finding),
+                                canTakeAction = viewModel.canSubmitFindingAction(finding),
+                                onBack = { selectedFindingForDetail = null },
+                                onAssignPic = { name, email, role ->
+                                    viewModel.assignPicToFinding(finding.id, name, email, role)
+                                },
+                                onSubmitAction = { action, evidence ->
+                                    viewModel.submitPicAction(finding.id, action, evidence)
+                                },
+                                onVerifyAndClose = { rating, comment ->
+                                    viewModel.verifyAndCloseFinding(finding.id, rating, comment)
+                                },
+                                onReopen = { reason ->
+                                    viewModel.reopenFinding(finding.id, reason)
+                                },
+                                onAttachEvidencePhoto = { captured ->
+                                    viewModel.attachFindingEvidencePhoto(finding.id, captured)
+                                },
+                                onSendMessage = { msg ->
+                                    viewModel.sendFindingMessage(finding.id, msg)
+                                },
+                                onSendReminder = {
+                                    viewModel.sendReminderPing(finding.id)
+                                }
+                            )
+                        }
+                    }
                     else -> {
                         // Switch between Feed (Generalized LSR + e.Obs), Dashboard, and Sidebar Settings
                         AnimatedContent(
@@ -771,10 +867,7 @@ fun LsrInspectionApp(
                                 AppNavTab.DASHBOARD -> {
                                     DashboardScreen(
                                         language = appLanguage,
-                                        checklistItems = checklistItems,
                                         inspectorName = inspectorName,
-                                        area = area,
-                                        activeAnswers = activeAnswers,
                                         historyRecords = historyRecords,
                                         dashboardMetrics = dashboardMetrics,
                                         pendingSyncCount = pendingSyncCount,
@@ -784,28 +877,16 @@ fun LsrInspectionApp(
                                         eobsObservations = eobsObservations,
                                         currentUser = currentUser,
                                         activeProject = activeProject,
-                                        onOpenProjectDialog = { showProjectSelectDialog = true },
-                                        selectedCategories = selectedCategories,
-                                        availableCategories = availableCategories,
-                                        onToggleCategory = { viewModel.toggleCategory(it) },
-                                        onSelectAllCategories = { viewModel.selectAllCategories() },
-                                        onOpenAuthDialog = { showAuthDialog = true },
-                                        onOpenProfileSettings = { viewModel.openSettingsSection(SettingsSection.PROFILE) },
-                                        onInspectorDetailsChanged = { name, loc ->
-                                            viewModel.setInspectorDetails(name, loc)
-                                        },
-                                        onStartClicked = { viewModel.startInspection() },
-                                        onResetDraftClicked = { viewModel.resetDraft() },
-                                        onNavigateToTab = { targetTab -> viewModel.selectTab(targetTab) },
                                         availableLocations = activeProject?.customLocations.orEmpty()
                                             .ifEmpty { eobsMasterSettings.locations },
+                                        availableCompanies = activeProject?.customCompanies.orEmpty()
+                                            .ifEmpty { eobsMasterSettings.contractors },
                                         isCloudSyncing = isCloudSyncing,
-                                        lastCloudSyncAt = lastCloudSyncAt,
                                         onSyncNow = { viewModel.refreshAllData() }
                                     )
                                 }
                                 AppNavTab.FEED, AppNavTab.EOBS, AppNavTab.FINDINGS -> {
-                                    // Unified Activity Feed: All e.Obs observations + LSR issues in 1 clean list (no double header)
+                                    // Unified Activity Feed: All negative e.Obs + LSR issues in 1 clean list (no double header)
                                     UnifiedActivityScreen(
                                         language = appLanguage,
                                         observations = eobsObservations,
@@ -815,7 +896,6 @@ fun LsrInspectionApp(
                                         eobsToken = eobsToken,
                                         pendingEObsCount = eobsPendingCount,
                                         isRefreshing = isRefreshing || eobsIsLoading,
-                                        isSubmittingEObs = eobsIsSubmitting,
                                         currentUserName = inspectorName.ifBlank { currentUser?.displayName.orEmpty() },
                                         currentUserCompany = companyName.ifBlank { currentUser?.company.orEmpty() },
                                         filterCriteria = findingsFilterCriteria,
@@ -827,35 +907,16 @@ fun LsrInspectionApp(
                                             viewModel.refreshEObsFeed(reset = true)
                                         },
                                         onFlushEObsOutbox = { viewModel.flushEObsOutbox() },
-                                        onUpdateEObsAction = { obs, st, notes, rating, captured, onDone ->
-                                            viewModel.updateEObsObservationAction(obs, st, notes, rating, captured, onDone)
+                                        primaryScopeFilter = activityPrimaryScope,
+                                        onPrimaryScopeFilterChange = { next ->
+                                            activityPrimaryScope = next
+                                            when (next) {
+                                                "LSR" -> viewModel.selectFeedModule(FeedModule.LSR)
+                                                "EOBS", "NEARMISS" -> viewModel.selectFeedModule(FeedModule.EOBS)
+                                            }
                                         },
-                                        onSendEObsReminder = { obsId -> viewModel.sendEObsReminder(obsId) },
-                                        onGetFindingActionLogs = { findingId -> viewModel.getActionLogsFlow(findingId) },
-                                        onAssignFindingPic = { findingId, name, email, role ->
-                                            viewModel.assignPicToFinding(findingId, name, email, role)
-                                        },
-                                        onSubmitFindingPicAction = { findingId, action, evidence ->
-                                            viewModel.submitPicAction(findingId, action, evidence)
-                                        },
-                                        onVerifyAndCloseFinding = { findingId, rating, comment ->
-                                            viewModel.verifyAndCloseFinding(findingId, rating, comment)
-                                        },
-                                        onReopenFinding = { findingId, reason ->
-                                            viewModel.reopenFinding(findingId, reason)
-                                        },
-                                        onAttachFindingEvidencePhoto = { findingId, captured ->
-                                            viewModel.attachFindingEvidencePhoto(findingId, captured)
-                                        },
-                                        onSendFindingMessage = { findingId, msg ->
-                                            viewModel.sendFindingMessage(findingId, msg)
-                                        },
-                                        onSendFindingReminder = { findingId ->
-                                            viewModel.sendReminderPing(findingId)
-                                        },
-                                        canManageFinding = { finding ->
-                                            viewModel.canManageOrVerifyFinding(finding)
-                                        }
+                                        onOpenObservationDetail = { obs -> selectedObsForDetail = obs },
+                                        onOpenFindingDetail = { finding -> selectedFindingForDetail = finding }
                                     )
                                 }
                                 AppNavTab.LSR_RECAP -> {
@@ -973,6 +1034,9 @@ fun LsrInspectionApp(
                                     )
                                 }
                                 AppNavTab.SETTINGS -> {
+                                    BackHandler(enabled = settingsSection == SettingsSection.HUB) {
+                                        viewModel.selectTab(AppNavTab.FEED)
+                                    }
                                     SettingsScreen(
                                         currentSection = settingsSection,
                                         onSelectSection = { section -> viewModel.openSettingsSection(section) },
@@ -1010,6 +1074,9 @@ fun LsrInspectionApp(
                                         onSaveProfile = { comp, role, cert ->
                                             viewModel.saveProfileDetails(comp, role, cert)
                                         },
+                                        onUpdateProfilePhoto = { captured ->
+                                            viewModel.updateProfilePhoto(captured)
+                                        },
                                         onSaveCloudSettings = { sUrl, gEn, fUrl, fEn, pubGlobal ->
                                             viewModel.saveCloudSettings(sUrl, gEn, fUrl, fEn, pubGlobal)
                                         },
@@ -1028,7 +1095,9 @@ fun LsrInspectionApp(
                                             viewModel.deleteMyAccount(pass, onSuccess, onRequiresReauth, onError)
                                         },
                                         eobsGatewayMode = eobsGatewayConfig.mode,
-                                        onOpenEObsGateway = { viewModel.selectTab(AppNavTab.TRACKER) }
+                                        onOpenEObsGateway = { viewModel.selectTab(AppNavTab.TRACKER) },
+                                        activeBackendTier = activeBackendTier,
+                                        onOpenGetStarted = { viewModel.reopenGetStarted() }
                                     )
                                 }
                             }
@@ -1163,6 +1232,114 @@ fun LsrInspectionApp(
         )
     }
 
+    if (showFormChooserSheet) {
+        ModalBottomSheet(onDismissRequest = { showFormChooserSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = AppStrings.get("choose_form_title", appLanguage),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = AppStrings.get("choose_form_subtitle", appLanguage),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    onClick = {
+                        showFormChooserSheet = false
+                        viewModel.openEObsForm()
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = BrandEmerald.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = BrandEmerald,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.get("form_eobs_btn", appLanguage),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandEmerald
+                            )
+                            Text(
+                                text = AppStrings.get("form_eobs_desc", appLanguage),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = BrandEmerald)
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        showFormChooserSheet = false
+                        viewModel.startInspection()
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    color = SafetyBlue.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SafetyBlue,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.AssignmentTurnedIn, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.get("form_lsr_btn", appLanguage),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SafetyBlue
+                            )
+                            Text(
+                                text = AppStrings.get("form_lsr_desc", appLanguage),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = SafetyBlue)
+                    }
+                }
+            }
+        }
+    }
+
     if (showAuthDialog) {
         AuthDialog(
             language = appLanguage,
@@ -1181,7 +1358,8 @@ fun LsrInspectionApp(
             onDismiss = {
                 viewModel.clearAuthError()
                 showAuthDialog = false
-            }
+            },
+            activeBackendTier = activeBackendTier
         )
     }
 
@@ -1221,34 +1399,62 @@ fun LsrInspectionApp(
 }
 
 // ==========================================
-// 1. SURVEY / AUDIT INSPECTION VIEW (ENHANCED UI/UX)
+// 1. SINGLE-PAGE LSR INSPECTION FORM (COMPACT & GLOVE-FRIENDLY)
 // ==========================================
 @Composable
 fun SurveyView(
     language: AppLanguage,
     checklistItems: List<LsrItem>,
     activeAnswers: Map<String, AnswerData>,
-    currentQuestion: LsrItem,
-    answerData: AnswerData,
+    activeAnswerPhotos: Map<String, CapturedEvidenceResult> = emptyMap(),
+    area: String,
+    availableLocations: List<String>,
+    onAreaChange: (String) -> Unit,
+    company: String = "",
+    availableCompanies: List<String> = emptyList(),
+    onCompanyChange: (String) -> Unit = {},
     teamRoster: List<TeamRosterMember> = emptyList(),
-    currentIndex: Int,
-    totalQuestions: Int,
     inspectorInitials: String,
     hapticFeedbackEnabled: Boolean = true,
-    onSelectQuestionIndex: (Int) -> Unit,
-    onAnswerSelected: (AnswerType) -> Unit,
-    onNotesChanged: (String) -> Unit,
-    onPicSelected: (TeamRosterMember) -> Unit = {},
-    onPrevClicked: () -> Unit,
-    onNextClicked: () -> Unit,
+    onAnswerSelected: (itemId: String, AnswerType) -> Unit,
+    onNotesChanged: (itemId: String, String) -> Unit,
+    onPicSelected: (itemId: String, TeamRosterMember) -> Unit = { _, _ -> },
+    onAttachQuestionPhoto: (itemId: String, CapturedEvidenceResult) -> Unit = { _, _ -> },
+    onClearQuestionPhoto: (itemId: String) -> Unit = {},
     onSaveDraft: () -> Unit,
     onBackClicked: () -> Unit,
-    nextQuestionPreview: LsrItem?,
-    onPreviewClicked: () -> Unit
+    onSubmitClicked: () -> Unit
 ) {
     var showExitDialog by remember { mutableStateOf(false) }
+    var selectedCategoryFilter by remember { mutableStateOf("") } // "" = All categories
+    var expandedNotesIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cameraTargetQuestionId by remember { mutableStateOf<String?>(null) }
 
-    // Calculate live survey stats
+    cameraTargetQuestionId?.let { qId ->
+        CameraXCaptureDialog(
+            recordId = "LSR-$qId",
+            statusLabel = "NON_COMPLIANT",
+            entryFlag = "ON_TIME",
+            onDismiss = { cameraTargetQuestionId = null },
+            onCaptured = { captured ->
+                onAttachQuestionPhoto(qId, captured)
+                cameraTargetQuestionId = null
+            }
+        )
+    }
+
+    BackHandler { showExitDialog = true }
+
+    val isContextReady = company.isNotBlank() && area.isNotBlank()
+    val categories = remember(checklistItems, language) {
+        checklistItems.map { it.getLocalizedCategory(language) }.distinct()
+    }
+    val displayedItems = remember(checklistItems, selectedCategoryFilter, language) {
+        if (selectedCategoryFilter.isBlank()) checklistItems
+        else checklistItems.filter { it.getLocalizedCategory(language) == selectedCategoryFilter }
+    }
+
+    val totalQuestions = checklistItems.size
     val answeredCount = remember(activeAnswers) {
         activeAnswers.values.count { it.answer != AnswerType.UNANSWERED }
     }
@@ -1261,6 +1467,25 @@ fun SurveyView(
     val evaluatedCount = yesCount + noCount
     val liveScore = remember(yesCount, evaluatedCount) {
         if (evaluatedCount > 0) ((yesCount.toDouble() / evaluatedCount) * 100).toInt() else 100
+    }
+    val companyOptions = remember(availableCompanies) {
+        availableCompanies.map { SleekPickerOption(value = it, label = it) }
+    }
+    val locationOptions = remember(availableLocations) {
+        availableLocations.map { SleekPickerOption(value = it, label = it) }
+    }
+    val companyFilteredRoster = remember(teamRoster, company) {
+        LsrViewModel.filterRosterByCompany(teamRoster, company)
+    }
+    val picDropdownOptions = remember(companyFilteredRoster) {
+        companyFilteredRoster.map { member ->
+            SleekPickerOption(
+                value = member.email.ifBlank { member.name },
+                label = member.name,
+                subtitle = listOf(member.role, member.email).filter { it.isNotBlank() }.joinToString(" • "),
+                badge = member.department
+            )
+        }
     }
 
     if (showExitDialog) {
@@ -1303,19 +1528,20 @@ fun SurveyView(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Survey Top Bar with Live Score Badge & Inspector Avatar
+        // Compact Top Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
             shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.statusBarsPadding()
         ) {
             Column {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
-                        .padding(horizontal = 12.dp),
+                        .height(60.dp)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1335,8 +1561,8 @@ fun SurveyView(
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = currentQuestion.getLocalizedCategory(language),
-                            fontSize = 14.sp,
+                            text = AppStrings.get("form_lsr_btn", language),
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -1347,7 +1573,7 @@ fun SurveyView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "${AppStrings.get("rule_progress", language)} ${currentIndex + 1}/$totalQuestions",
+                                text = "$answeredCount/$totalQuestions ${AppStrings.get("rule_progress", language)}",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium
@@ -1382,12 +1608,12 @@ fun SurveyView(
                         Surface(
                             shape = CircleShape,
                             color = SafetyBlue.copy(alpha = 0.15f),
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = inspectorInitials,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SafetyBlue
                                 )
@@ -1396,46 +1622,7 @@ fun SurveyView(
                     }
                 }
 
-                // Question Quick-Jumper Matrix Strip
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    itemsIndexed(checklistItems) { index, item ->
-                        val ans = activeAnswers[item.id]?.answer ?: AnswerType.UNANSWERED
-                        val isCurrent = index == currentIndex
-                        val (chipBg, chipFg) = when (ans) {
-                            AnswerType.YES -> SafetyTeal to Color.White
-                            AnswerType.NO -> DangerRed to Color.White
-                            AnswerType.NA -> Color(0xFF64748B) to Color.White
-                            AnswerType.UNANSWERED -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isCurrent) SafetyBlue else chipBg.copy(alpha = if (ans == AnswerType.UNANSWERED) 0.6f else 1f),
-                            border = if (isCurrent) BorderStroke(2.dp, SafetyBlue) else null,
-                            modifier = Modifier
-                                .clickable { onSelectQuestionIndex(index) }
-                                .size(width = 34.dp, height = 28.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "${index + 1}",
-                                    fontSize = 11.sp,
-                                    fontWeight = if (isCurrent) FontWeight.Black else FontWeight.Bold,
-                                    color = if (isCurrent) Color.White else chipFg
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Linear Progress Indicator
-                val progress = if (totalQuestions > 0) (currentIndex + 1).toFloat() / totalQuestions.toFloat() else 0f
+                val progress = if (totalQuestions > 0) answeredCount.toFloat() / totalQuestions.toFloat() else 0f
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -1447,247 +1634,417 @@ fun SurveyView(
             }
         }
 
-        // Scrollable Survey Content
-        Column(
+        // Single-Page Scrollable Checklist Form
+        val haptic = LocalHapticFeedback.current
+        val quickTags = if (language == AppLanguage.ID) {
+            listOf("Sesuai SOP", "APD Lengkap", "Barikade Kurang", "Izin Kerja Valid", "Butuh Tindakan Cepat")
+        } else {
+            listOf("Compliant SOP", "Full PPE", "Inadequate Barricade", "Valid PTW", "Needs Immediate Action")
+        }
+
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Main Question Card
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                elevation = CardDefaults.cardElevation(3.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("question_card_${currentQuestion.id}")
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+            // Top Context Card: Required Company + Location/Area & Category Filter
+            item(key = "lsr_header_context") {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    // ID & Critical Tag Row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = currentQuestion.id,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        if (currentQuestion.is_critical) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = CriticalOrange.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, CriticalOrange.copy(alpha = 0.4f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Warning,
-                                        contentDescription = "Critical",
-                                        tint = CriticalOrange,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = AppStrings.get("critical_badge", language),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = CriticalOrange
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Question Text with High Readability
-                    Text(
-                        text = currentQuestion.getLocalizedText(language),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 24.sp
-                    )
-
-                    // Tri-State Answer Selector Buttons (glove-friendly 56dp, zero wrapping)
-                    val haptic = LocalHapticFeedback.current
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // YES Button
-                        val isYes = answerData.answer == AnswerType.YES
-                        Button(
-                            onClick = {
-                                if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAnswerSelected(AnswerType.YES)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(56.dp)
-                                .testTag("btn_answer_yes"),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isYes) SafetyTeal else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (isYes) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            elevation = if (isYes) ButtonDefaults.buttonElevation(defaultElevation = 4.dp) else ButtonDefaults.buttonElevation(0.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isYes) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                                contentDescription = "Yes",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (language == AppLanguage.ID) "YA" else "YES",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        // NO Button
-                        val isNo = answerData.answer == AnswerType.NO
-                        Button(
-                            onClick = {
-                                if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAnswerSelected(AnswerType.NO)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(56.dp)
-                                .testTag("btn_answer_no"),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isNo) DangerRed else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (isNo) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            elevation = if (isNo) ButtonDefaults.buttonElevation(defaultElevation = 4.dp) else ButtonDefaults.buttonElevation(0.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isNo) Icons.Filled.Cancel else Icons.Outlined.Cancel,
-                                contentDescription = "No",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (language == AppLanguage.ID) "TIDAK" else "NO",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        // NA Button
-                        val isNa = answerData.answer == AnswerType.NA
-                        OutlinedButton(
-                            onClick = {
-                                if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAnswerSelected(AnswerType.NA)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(56.dp)
-                                .testTag("btn_answer_na"),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isNa) Color(0xFF475569) else Color.Transparent,
-                                contentColor = if (isNa) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                            ),
-                            border = if (isNa) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Text(
-                                text = "N/A",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    // Quick HSE Observation Suggestions
-                    val quickTags = if (language == AppLanguage.ID) {
-                        listOf("Sesuai SOP", "APD Lengkap", "Barikade Kurang", "Izin Kerja Valid", "Butuh Tindakan Cepat")
-                    } else {
-                        listOf("Compliant SOP", "Full PPE", "Inadequate Barricade", "Valid PTW", "Needs Immediate Action")
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = if (language == AppLanguage.ID) "Catatan Lapangan & Rekomendasi:" else "Field Observations & Actions:",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        SleekDropdownField(
+                            label = AppStrings.get("lsr_company_label", language),
+                            value = company,
+                            options = companyOptions,
+                            onValueChange = onCompanyChange,
+                            placeholder = if (language == AppLanguage.ID) "Pilih perusahaan / kontraktor..." else "Select company / contractor...",
+                            leadingIcon = Icons.Default.Business,
+                            accentColor = BrandEmerald,
+                            allowCustomInput = true,
+                            customInputLabel = if (language == AppLanguage.ID) "Tulis perusahaan manual" else "Enter company manually",
+                            searchPlaceholder = if (language == AppLanguage.ID) "Cari perusahaan..." else "Search company..."
                         )
 
-                        // Suggestion tags row
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(quickTags) { tag ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                                    modifier = Modifier.clickable {
-                                        val newNotes = if (answerData.notes.isBlank()) tag else "${answerData.notes}, $tag"
-                                        onNotesChanged(newNotes)
-                                    }
-                                ) {
-                                    Text(
-                                        text = "+ $tag",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        SleekDropdownField(
+                            label = AppStrings.get("lsr_area_label", language),
+                            value = area,
+                            options = locationOptions,
+                            onValueChange = onAreaChange,
+                            placeholder = if (language == AppLanguage.ID) "Pilih atau tulis lokasi inspeksi..." else "Select or enter area...",
+                            leadingIcon = Icons.Default.LocationOn,
+                            accentColor = SafetyBlue,
+                            allowCustomInput = true,
+                            customInputLabel = if (language == AppLanguage.ID) "Tulis lokasi manual" else "Enter location manually",
+                            searchPlaceholder = if (language == AppLanguage.ID) "Cari lokasi..." else "Search location..."
+                        )
+
+                        if (isContextReady && categories.size > 1) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedCategoryFilter.isBlank(),
+                                        onClick = { selectedCategoryFilter = "" },
+                                        label = {
+                                            Text(
+                                                text = AppStrings.get("lsr_category_all", language),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                }
+                                items(categories) { cat ->
+                                    FilterChip(
+                                        selected = selectedCategoryFilter == cat,
+                                        onClick = {
+                                            selectedCategoryFilter = if (selectedCategoryFilter == cat) "" else cat
+                                        },
+                                        label = {
+                                            Text(
+                                                text = cat,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     )
                                 }
                             }
                         }
+                    }
+                }
+            }
 
-                        // Notes Field
-                        OutlinedTextField(
-                            value = answerData.notes,
-                            onValueChange = onNotesChanged,
-                            label = { Text(AppStrings.get("notes_label", language)) },
-                            placeholder = { Text(AppStrings.get("notes_placeholder", language)) },
+            if (!isContextReady) {
+                item(key = "lsr_context_gate") {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = SafetyBlue.copy(alpha = 0.06f)
+                        ),
+                        border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("survey_notes_field"),
-                            shape = RoundedCornerShape(12.dp),
-                            minLines = 2,
-                            maxLines = 4
+                                .padding(horizontal = 20.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = SafetyBlue.copy(alpha = 0.14f),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shield,
+                                        contentDescription = null,
+                                        tint = SafetyBlue,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = AppStrings.get("lsr_context_required_title", language),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = AppStrings.get("lsr_context_required_desc", language),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+            // All LSR Rule Cards on 1 scrollable page
+            items(
+                items = displayedItems,
+                key = { it.id }
+            ) { item ->
+                val answerData = activeAnswers[item.id] ?: AnswerData(item.id, AnswerType.UNANSWERED, "")
+                val isNo = answerData.answer == AnswerType.NO
+                val isYes = answerData.answer == AnswerType.YES
+                val isNa = answerData.answer == AnswerType.NA
+                val showNotes = isNo || answerData.notes.isNotBlank() || expandedNotesIds.contains(item.id)
+
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        when (answerData.answer) {
+                            AnswerType.YES -> SafetyTeal.copy(alpha = 0.45f)
+                            AnswerType.NO -> DangerRed.copy(alpha = 0.6f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("question_card_${item.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = item.id,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Text(
+                                    text = item.getLocalizedCategory(language),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (item.is_critical) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = CriticalOrange.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, CriticalOrange.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = "Critical",
+                                            tint = CriticalOrange,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = AppStrings.get("critical_badge", language),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = CriticalOrange
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = item.getLocalizedText(language),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 21.sp
                         )
 
-                        // PIC Assignment Block for Non-Compliant (NO) Findings
-                        if (answerData.answer == AnswerType.NO) {
-                            Spacer(modifier = Modifier.height(4.dp))
+                        // Glove-friendly 56dp single-line YA / TIDAK / N/A buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAnswerSelected(item.id, AnswerType.YES)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(56.dp)
+                                    .testTag("btn_answer_yes_${item.id}"),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isYes) SafetyTeal else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (isYes) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                elevation = if (isYes) ButtonDefaults.buttonElevation(4.dp) else ButtonDefaults.buttonElevation(0.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isYes) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                                    contentDescription = "Yes",
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (language == AppLanguage.ID) "YA" else "YES",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAnswerSelected(item.id, AnswerType.NO)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(56.dp)
+                                    .testTag("btn_answer_no_${item.id}"),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isNo) DangerRed else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (isNo) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                elevation = if (isNo) ButtonDefaults.buttonElevation(4.dp) else ButtonDefaults.buttonElevation(0.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isNo) Icons.Filled.Cancel else Icons.Outlined.Cancel,
+                                    contentDescription = "No",
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (language == AppLanguage.ID) "TIDAK" else "NO",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAnswerSelected(item.id, AnswerType.NA)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(56.dp)
+                                    .testTag("btn_answer_na_${item.id}"),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isNa) Color(0xFF475569) else Color.Transparent,
+                                    contentColor = if (isNa) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                border = if (isNa) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Text(
+                                    text = "N/A",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        if (!showNotes) {
+                            TextButton(
+                                onClick = { expandedNotesIds = expandedNotesIds + item.id },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (language == AppLanguage.ID) "+ Catatan Lapangan" else "+ Field Notes",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(quickTags) { tag ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                        modifier = Modifier.clickable {
+                                            val newNotes = if (answerData.notes.isBlank()) tag else "${answerData.notes}, $tag"
+                                            onNotesChanged(item.id, newNotes)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "+ $tag",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = answerData.notes,
+                                onValueChange = { onNotesChanged(item.id, it) },
+                                label = { Text(AppStrings.get("notes_label", language), fontSize = 12.sp) },
+                                placeholder = { Text(AppStrings.get("notes_placeholder", language), fontSize = 12.sp) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("survey_notes_field_${item.id}"),
+                                shape = RoundedCornerShape(12.dp),
+                                minLines = 2,
+                                maxLines = 4
+                            )
+                        }
+
+                        // PIC Assignment Block for Non-Compliant (NO) Issues (Company-Filtered Searchable Dropdown)
+                        if (isNo) {
+                            val selectedPicValue = remember(
+                                answerData.assignedPicEmail,
+                                answerData.assignedPicName,
+                                companyFilteredRoster
+                            ) {
+                                val matched = companyFilteredRoster.firstOrNull { member ->
+                                    (answerData.assignedPicEmail.isNotBlank() &&
+                                        member.email.equals(answerData.assignedPicEmail, ignoreCase = true)) ||
+                                        (answerData.assignedPicName.isNotBlank() &&
+                                            EObsTrackerStats.isSamePerson(member.name, answerData.assignedPicName))
+                                }
+                                matched?.let { it.email.ifBlank { it.name } } ?: ""
+                            }
+
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = DangerRed.copy(alpha = 0.08f),
@@ -1704,85 +2061,113 @@ fun SurveyView(
                                     ) {
                                         Icon(Icons.Default.PersonSearch, contentDescription = null, tint = DangerRed, modifier = Modifier.size(16.dp))
                                         Text(
-                                            text = if (language == AppLanguage.ID) "Penugasan PIC Tindakan Koreksi (Wajib):" else "Assigned PIC for Corrective Action (Required):",
+                                            text = if (language == AppLanguage.ID) {
+                                                "Penugasan PIC ($company):"
+                                            } else {
+                                                "Assign PIC ($company):"
+                                            },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = DangerRed
                                         )
                                     }
 
-                                    if (answerData.assignedPicName.isNotBlank()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = DangerRed,
+                                    SleekDropdownField(
+                                        label = AppStrings.get("lsr_pic_dropdown_label", language),
+                                        value = selectedPicValue,
+                                        options = picDropdownOptions,
+                                        onValueChange = { pickedKey ->
+                                            val pickedMember = companyFilteredRoster.firstOrNull { member ->
+                                                member.email.equals(pickedKey, ignoreCase = true) ||
+                                                    member.name.equals(pickedKey, ignoreCase = true)
+                                            }
+                                            if (pickedMember != null) {
+                                                onPicSelected(item.id, pickedMember)
+                                            }
+                                        },
+                                        placeholder = AppStrings.get("lsr_pic_dropdown_placeholder", language),
+                                        leadingIcon = Icons.Default.Person,
+                                        accentColor = DangerRed,
+                                        searchable = true,
+                                        searchPlaceholder = if (language == AppLanguage.ID) {
+                                            "Cari nama / jabatan PIC..."
+                                        } else {
+                                            "Search PIC name / role..."
+                                        },
+                                        allowCustomInput = false,
+                                        emptyMessage = if (language == AppLanguage.ID) {
+                                            "Belum ada user terdaftar untuk perusahaan \"$company\""
+                                        } else {
+                                            "No registered users found for company \"$company\""
+                                        }
+                                    )
+
+                                    val attachedPhoto = activeAnswerPhotos[item.id]
+                                    if (attachedPhoto == null) {
+                                        OutlinedButton(
+                                            onClick = { cameraTargetQuestionId = item.id },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.45f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BrandEmerald),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column {
-                                                    Text(
-                                                        text = "PIC: ${answerData.assignedPicName} (${answerData.assignedPicRole})",
-                                                        color = Color.White,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                    Text(
-                                                        text = answerData.assignedPicEmail,
-                                                        color = Color.White.copy(alpha = 0.85f),
-                                                        fontSize = 10.sp
-                                                    )
-                                                }
-                                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.CameraAlt,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (language == AppLanguage.ID) {
+                                                    "Tambah Foto Bukti (Opsional)"
+                                                } else {
+                                                    "Add Evidence Photo (Optional)"
+                                                },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
                                     } else {
-                                        Text(
-                                            text = if (language == AppLanguage.ID) "Pilih salah satu PIC penanggung jawab di bawah:" else "Select an assigned PIC below:",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    // Team Roster Quick Chips
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        items(teamRoster) { member ->
-                                            val isSelected = answerData.assignedPicEmail == member.email
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (isSelected) DangerRed else MaterialTheme.colorScheme.surface,
-                                                border = BorderStroke(1.dp, if (isSelected) DangerRed else MaterialTheme.colorScheme.outlineVariant),
-                                                modifier = Modifier.clickable { onPicSelected(member) }
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            AsyncImage(
+                                                model = attachedPhoto.file,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(140.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Person,
-                                                        contentDescription = null,
-                                                        tint = if (isSelected) Color.White else DangerRed,
-                                                        modifier = Modifier.size(12.dp)
+                                                Text(
+                                                    text = if (language == AppLanguage.ID) {
+                                                        "Foto terlampir • ${(attachedPhoto.file.length() / 1024L).coerceAtLeast(1L)} KB"
+                                                    } else {
+                                                        "Photo attached • ${(attachedPhoto.file.length() / 1024L).coerceAtLeast(1L)} KB"
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BrandEmerald
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                    Text(
+                                                        text = if (language == AppLanguage.ID) "Ulang" else "Retake",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = BrandEmerald,
+                                                        modifier = Modifier.clickable { cameraTargetQuestionId = item.id }
                                                     )
-                                                    Column {
-                                                        Text(
-                                                            text = member.name,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                        Text(
-                                                            text = member.role,
-                                                            fontSize = 8.sp,
-                                                            color = if (isSelected) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = if (language == AppLanguage.ID) "Hapus" else "Remove",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = DangerRed,
+                                                        modifier = Modifier.clickable { onClearQuestionPhoto(item.id) }
+                                                    )
                                                 }
                                             }
                                         }
@@ -1793,106 +2178,71 @@ fun SurveyView(
                     }
                 }
             }
-
-            // Next Question Preview
-            nextQuestionPreview?.let { nextQ ->
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPreviewClicked() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (language == AppLanguage.ID) "SELANJUTNYA: ${nextQ.getLocalizedCategory(language)}" else "UP NEXT: ${nextQ.getLocalizedCategory(language)}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = nextQ.getLocalizedText(language),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Next",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
             }
         }
 
-        // Bottom Navigation Actions
+        // Sticky Bottom Bar: Draft + Submit LSR Audit
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.navigationBarsPadding()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = onPrevClicked,
-                    enabled = currentIndex > 0,
+                    onClick = onSaveDraft,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("survey_prev_button"),
+                        .weight(0.9f)
+                        .height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Previous",
+                        imageVector = Icons.Default.Save,
+                        contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = AppStrings.get("prev_btn", language),
+                        text = if (language == AppLanguage.ID) "Simpan Draft" else "Save Draft",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
-                val isLast = currentIndex >= totalQuestions - 1
                 Button(
-                    onClick = onNextClicked,
+                    onClick = onSubmitClicked,
+                    enabled = isContextReady && answeredCount > 0,
                     modifier = Modifier
-                        .weight(1.5f)
+                        .weight(1.4f)
                         .height(50.dp)
-                        .testTag("survey_next_button"),
+                        .testTag("survey_submit_button"),
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isLast) SafetyTeal else SafetyBlue
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = SafetyTeal),
                     elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
                 ) {
-                    Text(
-                        text = if (isLast) AppStrings.get("submit_btn", language) else AppStrings.get("next_btn", language),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = Color.White
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        imageVector = if (isLast) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = AppStrings.get("lsr_submit_summary", language),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

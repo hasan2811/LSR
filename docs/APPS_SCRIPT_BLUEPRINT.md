@@ -63,17 +63,17 @@ Saat user mengubah status temuan (assign PIC, submit perbaikan, verifikasi tutup
 - **`Audit_Ledger`** *(21 kolom Append-Only untuk rantai hash `e.Obs` & `LSR`)*:
   `sequence_index` | `record_id` | `module` | `event_type` | `lsr_rule_id` | `category` | `status` | `actor_id` | `captured_at` | `gps_time` | `server_received_at` | `latitude` | `longitude` | `accuracy_meters` | `photo_sha256` | `prev_hash` | `record_hash` | `entry_flag` | `incident_date` | `late_entry_reason` | `hmac_signature`
 - **`user`**:
-  `name` | `email` | `role` | `company` | `password` (`sha256:...`, **tidak pernah** dikirim via `doGet`) | `uid` | `created_at` | `updated_at`
+  `name` | `email` | `role` | `company` | `password` (`sha256:...`, **tidak pernah** dikirim via `doGet`) | `uid` | `created_at` | `updated_at` | `photo_url` (`https://lh3.googleusercontent.com/d/<FILE_ID>`)
 
 ---
 
 ## 5. Aturan Ekstensi & Sinkronisasi `Code.gs` vs `GoogleAppsScriptSnippet.kt`
 
 1. **Status Saat Ini (Penting untuk Deploy)**:
-   - [`GoogleAppsScriptSnippet.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/GoogleAppsScriptSnippet.kt) (`CODE_GS`) sudah berisi **v4.0** (`Audit_Ledger`, `append_ledger`, `APPEND_ONLY_VIOLATION`, diuji oleh [`ScaleFeaturesUnitTest.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/test/java/com/example/ScaleFeaturesUnitTest.kt)).
+   - [`GoogleAppsScriptSnippet.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/data/GoogleAppsScriptSnippet.kt) (`CODE_GS`) berisi versi terbaru **v4.0** (termasuk folder Drive `Profile_Photos`, kolom `photo_url`, dukungan `findingPhotos` untuk LSR, normalisasi `lh3`, `Audit_Ledger`, `append_ledger`, dan `APPEND_ONLY_VIOLATION`, diuji oleh [`ScaleFeaturesUnitTest.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/test/java/com/example/ScaleFeaturesUnitTest.kt)).
    - Pastikan [`Code.gs`](file:///Users/rullyberiandi/StudioProjects/LSR/Code.gs) di root repository juga disinkronkan dari `GoogleAppsScriptSnippet.CODE_GS` setiap kali melakukan rilis ke editor Apps Script agar selalu identik.
-2. **Jangan Upload Base64 Foto ke Sheets**:
-   - Bukti foto berwatermark disimpan di `filesDir/evidence_vault/` dan diunggah ke Firebase Storage (`EvidencePhotoHelper.kt`). Yang dikirim ke `Audit_Ledger` hanyalah `photo_sha256` (64-char hex) dan URL Storage, bukan raw Base64.
+2. **Standar URL Gambar `lh3` & Media**:
+   - Bukti foto berwatermark & foto profil disimpan di `filesDir/evidence_vault/`, dan saat diunggah ke Google Drive Apps Script (`eObs_Photos`, `LSR_Photos`, `Profile_Photos`) selalu mengembalikan URL kanonik **`https://lh3.googleusercontent.com/d/<FILE_ID>`** serta `photo_sha256` ke `Audit_Ledger`.
 3. **Admin Database Lock & Config Global Firestore (`system/config`)**:
    - Pengaturan URL HTTPS `/exec` di [`LoginGateScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/LoginGateScreen.kt) dan [`SettingsScreen.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/screens/SettingsScreen.kt) dilindungi password Admin SHA-256 (`LsrViewModel.verifyAdminDatabasePassword`, lockout 5x/30s) dan dipublikasikan ke `system/config`.
 

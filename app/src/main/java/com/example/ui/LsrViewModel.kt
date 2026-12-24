@@ -66,23 +66,39 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     val authManager = FirebaseAuthManager(application)
     val firestoreManager = FirestoreManager(application)
 
-    // Firestore + Google Sheet "user" Directory & Projects
-    private val _gasUsers = MutableStateFlow<List<FirestoreUser>>(emptyList())
-
-    val firestoreUsers: StateFlow<List<FirestoreUser>> = combine(
-        firestoreManager.users,
-        _gasUsers
-    ) { fUsers, gUsers ->
-        mergeDirectoryUsers(fUsers, gUsers)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val firestoreProjects: StateFlow<List<FirestoreProject>> = firestoreManager.projects
-
     // First-Time "Get Started" Workspace Onboarding State
     private val _projectSetupConfig = MutableStateFlow(
         ProjectSetupConfig.fromJsonString(sharedPrefs.getString("project_setup_config", null))
     )
     val projectSetupConfig: StateFlow<ProjectSetupConfig?> = _projectSetupConfig.asStateFlow()
+
+    private val _activeBackendTier = MutableStateFlow(
+        _projectSetupConfig.value?.backendTier ?: when {
+            sharedPrefs.getBoolean("is_firebase_sync_enabled", false) -> BackendTier.ENTERPRISE_FIREBASE
+            sharedPrefs.getString("eobs_gateway_mode", "") == EObsGatewayMode.CLOUDFLARE_SAAS.name &&
+                !sharedPrefs.getString("eobs_client_id", "").isNullOrBlank() -> BackendTier.GROWTH_CLOUDFLARE
+            else -> BackendTier.STARTER_GAS
+        }
+    )
+    val activeBackendTier: StateFlow<BackendTier> = _activeBackendTier.asStateFlow()
+
+    // Firestore + Google Sheet "user" Directory & Projects (Strictly isolated by activeBackendTier)
+    private val _gasUsers = MutableStateFlow<List<FirestoreUser>>(emptyList())
+
+    val firestoreUsers: StateFlow<List<FirestoreUser>> = combine(
+        firestoreManager.users,
+        _gasUsers,
+        _activeBackendTier
+    ) { fUsers, gUsers, tier ->
+        if (tier == BackendTier.ENTERPRISE_FIREBASE) mergeDirectoryUsers(fUsers, gUsers) else gUsers
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val firestoreProjects: StateFlow<List<FirestoreProject>> = combine(
+        firestoreManager.projects,
+        _activeBackendTier
+    ) { fProjects, tier ->
+        if (tier == BackendTier.ENTERPRISE_FIREBASE) fProjects else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _hasCompletedOnboarding = MutableStateFlow(
         sharedPrefs.getBoolean("onboarding_completed", authManager.currentUser.value != null)
@@ -96,11 +112,24 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
 
     val activeProject: StateFlow<FirestoreProject?> = combine(
         firestoreManager.activeProject,
-        _projectSetupConfig
-    ) { fsProj, setupCfg ->
+        _projectSetupConfig,
+        _activeBackendTier
+    ) { fsProj, setupCfg, tier ->
         when {
+            tier != BackendTier.ENTERPRISE_FIREBASE -> {
+                setupCfg?.takeIf { it.projectCode.isNotBlank() }?.let { cfg ->
+                    FirestoreProject(
+                        id = cfg.projectCode.lowercase(),
+                        name = cfg.projectName.ifBlank { cfg.projectCode },
+                        code = cfg.projectCode,
+                        isOpen = true,
+                        customCompanies = cfg.normalizedCompanies(),
+                        customLocations = cfg.normalizedLocations()
+                    )
+                }
+            }
             setupCfg != null && setupCfg.projectCode.isNotBlank() &&
-                (fsProj == null || fsProj.code.equals(setupCfg.projectCode, ignoreCase = true) || setupCfg.backendTier != BackendTier.ENTERPRISE_FIREBASE) -> {
+                (fsProj == null || fsProj.code.equals(setupCfg.projectCode, ignoreCase = true)) -> {
                 FirestoreProject(
                     id = setupCfg.projectCode.lowercase(),
                     name = setupCfg.projectName.ifBlank { fsProj?.name ?: "HSE Project" },
@@ -115,7 +144,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             }
             else -> fsProj
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), firestoreManager.activeProject.value)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     // Dashboard Perspective / Role Filter
     private val _dashboardPerspective = MutableStateFlow(DashboardPerspective.ALL)
@@ -136,7 +165,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     // Circle Members (Strict project isolation, includes Sheet 'user' directory when open)
     val circleUsersFlow: StateFlow<List<FirestoreUser>> = combine(
         firestoreUsers,
-        firestoreManager.activeProject
+        activeProject
     ) { users, activeProj ->
         val projId = activeProj?.id ?: ""
         if (projId.isBlank() || activeProj?.isOpen == true) {
@@ -168,23 +197,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Dynamic combined team roster for PIC selection (populated from active workspace / directory)
-    val teamRosterFlow: StateFlow<List<TeamRosterMember>> = circleUsersFlow.map { fUsers ->
-        fUsers.map { u ->
-            TeamRosterMember(
-                name = u.displayName.ifBlank { u.email.substringBefore("@") },
-                email = u.email,
-                role = u.getEffectiveRole(),
-                department = u.getEffectiveCompany()
-            )
-        }.distinctBy { it.email.ifBlank { it.name } }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Backward compatibility property
-    val teamRoster: List<TeamRosterMember>
-        get() = teamRosterFlow.value.ifEmpty {
-            firestoreManager.getTeamRosterFromUsers()
-        }
 
     // Current Navigation Tab & Unified Feed Module (Default: Activity with e.Obs context form)
     private val _currentTab = MutableStateFlow(AppNavTab.FEED)
@@ -239,6 +252,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     private val _area = MutableStateFlow(sharedPrefs.getString("area_name", "") ?: "")
     val area: StateFlow<String> = _area.asStateFlow()
 
+    private val _inspectionCompany = MutableStateFlow(sharedPrefs.getString("lsr_inspection_company", "") ?: "")
+    val inspectionCompany: StateFlow<String> = _inspectionCompany.asStateFlow()
+
     private val _companyName = MutableStateFlow(sharedPrefs.getString("company_name", "HSSE Tech Operations") ?: "HSSE Tech Operations")
     val companyName: StateFlow<String> = _companyName.asStateFlow()
 
@@ -264,8 +280,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     val isDatabaseAdminUnlocked: StateFlow<Boolean> = _isDatabaseAdminUnlocked.asStateFlow()
 
     private val _firebaseUrl = MutableStateFlow(
-        sharedPrefs.getString("firebase_url", "https://lowerzakum-482af-default-rtdb.firebaseio.com")
-            ?: "https://lowerzakum-482af-default-rtdb.firebaseio.com"
+        sharedPrefs.getString("firebase_url", "") ?: ""
     )
     val firebaseUrl: StateFlow<String> = _firebaseUrl.asStateFlow()
 
@@ -313,6 +328,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     // Active answers (Mapped by Question ID)
     private val _activeAnswers = MutableStateFlow<Map<String, AnswerData>>(emptyMap())
     val activeAnswers: StateFlow<Map<String, AnswerData>> = _activeAnswers.asStateFlow()
+
+    // Optional CameraX evidence photos attached per LSR Question ID
+    private val _activeAnswerPhotos = MutableStateFlow<Map<String, CapturedEvidenceResult>>(emptyMap())
+    val activeAnswerPhotos: StateFlow<Map<String, CapturedEvidenceResult>> = _activeAnswerPhotos.asStateFlow()
 
     // Cursor-Based Pagination for Feed Audits & Notifications (L1 capped at 250 items)
     private val _feedSummaries = MutableStateFlow<List<InspectionSummary>>(emptyList())
@@ -387,7 +406,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     fun getActionLogsFlow(findingId: Int): Flow<List<ActionHistoryLog>> {
         val localFlow = repository.getActionLogsFlow(findingId)
         val projId = activeProject.value?.id ?: ""
-        if (projId.isBlank()) return localFlow
+        if (_activeBackendTier.value != BackendTier.ENTERPRISE_FIREBASE || projId.isBlank()) return localFlow
 
         val remoteFlow = firestoreManager.observeFindingActionLogs(projId, "finding_$findingId")
             .catch { emit(emptyList()) }
@@ -471,6 +490,52 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     private val _eobsUserList = MutableStateFlow<List<EObsUser>>(emptyList())
     val eobsUserList: StateFlow<List<EObsUser>> = _eobsUserList.asStateFlow()
 
+    // Dynamic combined team roster for PIC selection (merges workspace directory + e.Obs users with company)
+    val teamRosterFlow: StateFlow<List<TeamRosterMember>> = combine(
+        circleUsersFlow,
+        _eobsUserList
+    ) { fUsers, eUsers ->
+        val byKey = linkedMapOf<String, TeamRosterMember>()
+        fUsers.forEach { u ->
+            val name = u.displayName.ifBlank { u.email.substringBefore("@") }
+            val member = TeamRosterMember(
+                name = name,
+                email = u.email,
+                role = u.getEffectiveRole(),
+                department = u.getEffectiveCompany()
+            )
+            val key = member.email.trim().lowercase().ifBlank { member.name.trim().lowercase() }
+            if (key.isNotBlank()) byKey[key] = member
+        }
+        eUsers.forEach { eu ->
+            val cleanName = eu.name.trim()
+            if (cleanName.isNotBlank()) {
+                val matchedExisting = byKey.values.firstOrNull { existing ->
+                    EObsTrackerStats.isSamePerson(existing.name, cleanName)
+                }
+                if (matchedExisting == null) {
+                    byKey[cleanName.lowercase()] = TeamRosterMember(
+                        name = cleanName,
+                        email = "",
+                        role = eu.jabatan.ifBlank { "Field Team" },
+                        department = eu.company.trim()
+                    )
+                } else if (matchedExisting.department.isBlank() && eu.company.isNotBlank()) {
+                    val existingKey = matchedExisting.email.trim().lowercase()
+                        .ifBlank { matchedExisting.name.trim().lowercase() }
+                    byKey[existingKey] = matchedExisting.copy(department = eu.company.trim())
+                }
+            }
+        }
+        byKey.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Backward compatibility property
+    val teamRoster: List<TeamRosterMember>
+        get() = teamRosterFlow.value.ifEmpty {
+            firestoreManager.getTeamRosterFromUsers()
+        }
+
     private val _eobsMasterSettings = MutableStateFlow(EObsMasterSettings())
     val eobsMasterSettings: StateFlow<EObsMasterSettings> = _eobsMasterSettings.asStateFlow()
 
@@ -521,6 +586,11 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         if (existingSetup != null) {
             applyProjectSetupConfigToRuntime(existingSetup)
         } else {
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                firestoreManager.startRealtimeListeners()
+            } else {
+                firestoreManager.stopRealtimeListeners()
+            }
             seedStarterDirectoryAndDropdowns()
         }
 
@@ -571,9 +641,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 .collect { reloadNotificationsFirstPage() }
         }
 
-        // Ingest Firestore realtime findings updates into Room L2 cache
+        // Ingest Firestore realtime findings updates into Room L2 cache (Enterprise Firebase only)
         viewModelScope.launch {
             firestoreManager.remoteFindings.collect { remoteDocs ->
+                if (_activeBackendTier.value != BackendTier.ENTERPRISE_FIREBASE) return@collect
                 val projId = activeProject.value?.id ?: ""
                 if (remoteDocs.isNotEmpty() && projId.isNotBlank()) {
                     repository.ingestRemoteFindingDocs(projId, remoteDocs)
@@ -581,9 +652,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Option B: Sync centralized Google Apps Script URL from Firestore `system/config`
+        // Option B: Sync centralized Google Apps Script URL from Firestore `system/config` (Enterprise Firebase only)
         viewModelScope.launch {
             firestoreManager.remoteGasConfig.filterNotNull().collect { remoteCfg ->
+                if (_activeBackendTier.value != BackendTier.ENTERPRISE_FIREBASE) return@collect
                 val localUpdatedAt = sharedPrefs.getLong("script_url_updated_at", 0L)
                 val cleanRemote = remoteCfg.webhookUrl.trim()
                 if (SecurityNetworkClient.isValidHttpsUrl(cleanRemote) &&
@@ -619,11 +691,11 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Start cross-user realtime notifications listener when user & active project are ready
+        // Start cross-user realtime notifications listener when user & active project are ready (Enterprise Firebase only)
         viewModelScope.launch {
-            combine(currentUser, activeProject) { user, proj -> user to proj }
-                .collect { (user, proj) ->
-                    if (user != null && proj != null && proj.id.isNotBlank()) {
+            combine(currentUser, activeProject, _activeBackendTier) { user, proj, tier -> Triple(user, proj, tier) }
+                .collect { (user, proj, tier) ->
+                    if (tier == BackendTier.ENTERPRISE_FIREBASE && user != null && proj != null && proj.id.isNotBlank()) {
                         firestoreManager.syncFcmToken(user.uid)
                         firestoreManager.startScopedNotificationsListener(
                             projectId = proj.id,
@@ -637,6 +709,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         // Ingest incoming remote notifications into Room and trigger system push notifications
         viewModelScope.launch {
             firestoreManager.remoteNotifications.collect { remoteNotifs ->
+                if (_activeBackendTier.value != BackendTier.ENTERPRISE_FIREBASE) return@collect
                 val uid = currentUser.value?.uid ?: ""
                 if (remoteNotifs.isNotEmpty() && uid.isNotBlank()) {
                     val fresh = repository.ingestRemoteNotifications(
@@ -700,19 +773,21 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                         _inspectorCert.value = user.certification
                     }
                     syncEObsSessionFromCurrentUser()
-                    viewModelScope.launch {
-                        firestoreManager.syncUserToFirestore(
-                            uid = user.uid,
-                            displayName = user.displayName,
-                            email = user.email,
-                            company = user.company,
-                            position = user.role
-                        )
-                        firestoreManager.ensureDefaultWorkspace(
-                            creatorUid = user.uid,
-                            creatorEmail = user.email,
-                            creatorCompany = user.company
-                        )
+                    if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                        viewModelScope.launch {
+                            firestoreManager.syncUserToFirestore(
+                                uid = user.uid,
+                                displayName = user.displayName,
+                                email = user.email,
+                                company = user.company,
+                                position = user.role
+                            )
+                            firestoreManager.ensureDefaultWorkspace(
+                                creatorUid = user.uid,
+                                creatorEmail = user.email,
+                                creatorCompany = user.company
+                            )
+                        }
                     }
                 }
             }
@@ -725,14 +800,13 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
         when (tab) {
             AppNavTab.FEED -> {
-                _activeFeedModule.value = FeedModule.EOBS
                 _eobsShowTracker.value = false
                 _currentTab.value = AppNavTab.FEED
             }
             AppNavTab.LSR_RECAP -> {
                 _activeFeedModule.value = FeedModule.LSR
                 _eobsShowTracker.value = false
-                _currentTab.value = AppNavTab.LSR_RECAP
+                _currentTab.value = AppNavTab.FEED
             }
             AppNavTab.TRACKER -> {
                 _activeFeedModule.value = FeedModule.EOBS
@@ -746,7 +820,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 _currentTab.value = AppNavTab.FEED
             }
             AppNavTab.FINDINGS -> {
-                _activeFeedModule.value = FeedModule.EOBS
+                _activeFeedModule.value = FeedModule.LSR
                 _eobsShowTracker.value = false
                 _currentTab.value = AppNavTab.FEED
             }
@@ -858,6 +932,46 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setInspectionCompany(company: String) {
+        val clean = company.trim()
+        _inspectionCompany.value = clean
+        sharedPrefs.edit().putString("lsr_inspection_company", clean).apply()
+
+        // Clear any assigned PIC whose company no longer matches the selected inspection company
+        val roster = teamRosterFlow.value
+        val updated = _activeAnswers.value.toMutableMap()
+        var changed = false
+        updated.forEach { (qId, ans) ->
+            if (ans.assignedPicName.isNotBlank()) {
+                val matchedMember = roster.firstOrNull { member ->
+                    (ans.assignedPicEmail.isNotBlank() && member.email.equals(ans.assignedPicEmail, ignoreCase = true)) ||
+                        EObsTrackerStats.isSamePerson(member.name, ans.assignedPicName)
+                }
+                val belongsToCompany = clean.isNotBlank() &&
+                    matchedMember != null &&
+                    EObsTrackerStats.isSameCompany(matchedMember.department, clean)
+                if (!belongsToCompany) {
+                    val cleared = ans.copy(assignedPicName = "", assignedPicEmail = "", assignedPicRole = "")
+                    updated[qId] = cleared
+                    changed = true
+                    viewModelScope.launch {
+                        repository.saveActiveAnswer(
+                            questionId = qId,
+                            answer = cleared.answer.name,
+                            notes = cleared.notes,
+                            picName = "",
+                            picEmail = "",
+                            picRole = ""
+                        )
+                    }
+                }
+            }
+        }
+        if (changed) {
+            _activeAnswers.value = updated
+        }
+    }
+
     fun saveProfileDetails(company: String, role: String, cert: String) {
         _companyName.value = company
         _inspectorRole.value = role
@@ -872,29 +986,91 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         val current = currentUser.value
         viewModelScope.launch {
             if (current != null) {
-                firestoreManager.syncUserToFirestore(
-                    uid = current.uid,
-                    displayName = current.displayName,
-                    email = current.email,
-                    company = company,
-                    position = role
+                    if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                        firestoreManager.syncUserToFirestore(
+                            uid = current.uid,
+                            displayName = current.displayName,
+                            email = current.email,
+                            company = company,
+                            position = role,
+                            photoURL = current.photoUrl.takeIf { it.startsWith("https://", ignoreCase = true) }
+                        )
+                    }
+                    if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
+                        repository.syncUserToGas(
+                            scriptUrl = _scriptUrl.value,
+                            name = current.displayName,
+                            email = current.email,
+                            role = role,
+                            company = company,
+                            uid = current.uid
+                        )
+                    }
+                }
+                _uiMessage.emit(if (_appLanguage.value == AppLanguage.ID) "Profil berhasil diperbarui." else "Profile updated successfully.")
+            }
+        }
+
+    fun updateProfilePhoto(captured: CapturedEvidenceResult) {
+        val localPath = captured.file.absolutePath
+        authManager.updateProfilePhoto(localPath)
+        val current = currentUser.value
+        viewModelScope.launch {
+            if (current == null) {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) "Foto profil disimpan." else "Profile photo saved."
                 )
-                if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
-                    repository.syncUserToGas(
-                        scriptUrl = _scriptUrl.value,
-                        name = current.displayName,
+                return@launch
+            }
+            var finalUrl = ""
+            if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
+                val res = repository.uploadProfilePhotoToGas(
+                    scriptUrl = _scriptUrl.value,
+                    name = current.displayName,
+                    email = current.email,
+                    role = _inspectorRole.value.ifBlank { current.role },
+                    company = _companyName.value.ifBlank { current.company },
+                    uid = current.uid,
+                    photoFile = captured.file
+                )
+                if (res.isSuccess) {
+                    val uploaded = res.getOrDefault("").trim()
+                    if (uploaded.isNotBlank()) finalUrl = uploaded
+                }
+            }
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                val fbUpload = EvidencePhotoHelper.uploadUserProfilePhotoToFirebaseStorage(
+                    localFilePath = localPath,
+                    uid = current.uid
+                )
+                val fbUrl = fbUpload.getOrNull()?.let { EObsRepository.normalizeLh3Url(it) }.orEmpty()
+                if (fbUrl.isNotBlank()) {
+                    if (finalUrl.isBlank()) finalUrl = fbUrl
+                    firestoreManager.syncUserToFirestore(
+                        uid = current.uid,
+                        displayName = current.displayName,
                         email = current.email,
-                        role = role,
-                        company = company,
-                        uid = current.uid
+                        company = _companyName.value.ifBlank { current.company },
+                        position = _inspectorRole.value.ifBlank { current.role },
+                        photoURL = finalUrl
                     )
                 }
             }
-            _uiMessage.emit(if (_appLanguage.value == AppLanguage.ID) "Profil berhasil diperbarui." else "Profile updated successfully.")
+            if (finalUrl.isNotBlank()) {
+                authManager.updateProfilePhoto(finalUrl)
+                _eobsUser.value = _eobsUser.value?.copy(photoUrl = finalUrl)
+            }
+            _uiMessage.emit(
+                if (_appLanguage.value == AppLanguage.ID) {
+                    if (finalUrl.isNotBlank()) "Foto profil berhasil diperbarui & tersinkron!" else "Foto profil disimpan lokal."
+                } else {
+                    if (finalUrl.isNotBlank()) "Profile photo updated & synced!" else "Profile photo saved locally."
+                }
+            )
         }
     }
 
-    // Authentication Actions (Firebase Auth + Sheet 'user' synchronization)
+    // Authentication Actions (Strictly isolated by activeBackendTier)
     fun login(email: String, pass: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             val trimmedEmail = email.trim()
@@ -908,32 +1084,135 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isAuthLoading.value = true
             _authErrorMessage.value = null
 
-            val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
-            var gasFallbackNote: String? = null
-            if (gasEnabled) {
-                when (val gasOutcome = repository.loginUserViaGas(_scriptUrl.value, trimmedEmail, pass)) {
-                    is LsrRepository.GasAuthOutcome.Success -> {
-                        val gasUser = gasOutcome.user
-                        val fbLogin = if (_isFirebaseSyncEnabled.value) {
-                            authManager.login(trimmedEmail, pass, _appLanguage.value)
-                        } else null
-                        val resolvedUid = fbLogin?.getOrNull()?.uid
-                            ?: gasUser.uid.ifBlank { "gas_${trimmedEmail.lowercase().hashCode()}" }
+            when (_activeBackendTier.value) {
+                BackendTier.STARTER_GAS -> {
+                    val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
+                    if (!gasEnabled) {
+                        _isAuthLoading.value = false
+                        val err = if (_appLanguage.value == AppLanguage.ID) {
+                            "URL Google Apps Script (/exec) belum diatur. Silakan isi link /exec di Portal Start atau Setup Database Admin."
+                        } else {
+                            "Google Apps Script (/exec) URL is not configured yet. Please set it in Portal Setup or Admin Setup."
+                        }
+                        _authErrorMessage.value = err
+                        _uiMessage.emit(err)
+                        return@launch
+                    }
+                    when (val gasOutcome = repository.loginUserViaGas(_scriptUrl.value, trimmedEmail, pass)) {
+                        is LsrRepository.GasAuthOutcome.Success -> {
+                            val gasUser = gasOutcome.user
+                            val resolvedUid = gasUser.uid.ifBlank { "gas_${trimmedEmail.lowercase().hashCode()}" }
+                            val profile = UserProfile(
+                                uid = resolvedUid,
+                                email = gasUser.email,
+                                displayName = gasUser.displayName,
+                                company = gasUser.getEffectiveCompany(),
+                                role = gasUser.getEffectiveRole(),
+                                certification = _inspectorCert.value.ifBlank { "NEBOSH / AK3 Umum" },
+                                photoUrl = EObsRepository.normalizeLh3Url(gasUser.photoURL.orEmpty())
+                            )
+                            authManager.loginDirectly(profile)
+                            _inspectorName.value = profile.displayName
+                            _companyName.value = profile.company
+                            _inspectorRole.value = profile.role
+                            syncEObsSessionFromCurrentUser()
+                            _isAuthLoading.value = false
+                            silentBackgroundSync()
+                            val greeting = if (_appLanguage.value == AppLanguage.ID) {
+                                "Selamat datang, ${profile.displayName} (${profile.role})!"
+                            } else {
+                                "Welcome back, ${profile.displayName} (${profile.role})!"
+                            }
+                            _uiMessage.emit(greeting)
+                            onSuccess()
+                        }
+                        is LsrRepository.GasAuthOutcome.WrongPassword -> {
+                            _isAuthLoading.value = false
+                            _authErrorMessage.value = gasOutcome.message
+                            _uiMessage.emit(gasOutcome.message)
+                        }
+                        is LsrRepository.GasAuthOutcome.ServerOutdated -> {
+                            _isAuthLoading.value = false
+                            val msg = if (_appLanguage.value == AppLanguage.ID) {
+                                "Apps Script masih v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (Versi baru) agar sheet 'user' aktif."
+                            } else {
+                                "Apps Script is still v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (New version) to enable 'user' sheet login."
+                            }
+                            _authErrorMessage.value = msg
+                            _uiMessage.emit(msg)
+                        }
+                        is LsrRepository.GasAuthOutcome.UserNotFound -> {
+                            _isAuthLoading.value = false
+                            val msg = if (_appLanguage.value == AppLanguage.ID) {
+                                "Email belum terdaftar di tab 'user' Google Sheets."
+                            } else {
+                                "Email is not registered in Google Sheets 'user' tab."
+                            }
+                            _authErrorMessage.value = msg
+                            _uiMessage.emit(msg)
+                        }
+                        is LsrRepository.GasAuthOutcome.EmailExists -> {
+                            _isAuthLoading.value = false
+                        }
+                        is LsrRepository.GasAuthOutcome.NetworkOrServerError -> {
+                            _isAuthLoading.value = false
+                            _authErrorMessage.value = gasOutcome.message
+                            _uiMessage.emit(gasOutcome.message)
+                        }
+                    }
+                    return@launch
+                }
+
+                BackendTier.GROWTH_CLOUDFLARE -> {
+                    val cfg = _eobsGatewayConfig.value
+                    val res = eobsRepository.login(cfg, trimmedEmail, pass, getOrCreateDeviceId())
+                    _isAuthLoading.value = false
+                    if (res.isSuccess) {
+                        val data = res.getOrThrow()
+                        _eobsToken.value = data.token
+                        SecurityVault.writeSecurePref(authPrefs, "eobs_token", data.token)
+                        _eobsUser.value = data.user
+                        _eobsUserList.value = data.userList
+                        _eobsMasterSettings.value = data.settings.copy(
+                            contractors = data.settings.contractors.ifEmpty { _eobsMasterSettings.value.contractors },
+                            locations = data.settings.locations.ifEmpty { _eobsMasterSettings.value.locations }
+                        )
                         val profile = UserProfile(
-                            uid = resolvedUid,
-                            email = gasUser.email,
-                            displayName = gasUser.displayName,
-                            company = gasUser.getEffectiveCompany(),
-                            role = gasUser.getEffectiveRole(),
-                            certification = _inspectorCert.value.ifBlank { "NEBOSH / AK3 Umum" }
+                            uid = "cf_${trimmedEmail.lowercase().hashCode()}",
+                            email = trimmedEmail,
+                            displayName = data.user.name.ifBlank { trimmedEmail },
+                            company = data.user.company.ifBlank { _companyName.value },
+                            role = data.user.jabatan.ifBlank { "HSE Inspector" },
+                            certification = _inspectorCert.value.ifBlank { "NEBOSH / AK3 Umum" },
+                            photoUrl = EObsRepository.normalizeLh3Url(data.user.photoUrl)
                         )
                         authManager.loginDirectly(profile)
                         _inspectorName.value = profile.displayName
                         _companyName.value = profile.company
                         _inspectorRole.value = profile.role
-                        syncEObsSessionFromCurrentUser()
+                        silentBackgroundSync()
+                        val greeting = if (_appLanguage.value == AppLanguage.ID) {
+                            "Selamat datang, ${profile.displayName}!"
+                        } else {
+                            "Welcome back, ${profile.displayName}!"
+                        }
+                        _uiMessage.emit(greeting)
+                        onSuccess()
+                    } else {
+                        val err = res.exceptionOrNull()?.message ?: "Login Cloudflare gagal."
+                        _authErrorMessage.value = err
+                        _uiMessage.emit(err)
+                    }
+                    return@launch
+                }
 
-                        if (_isFirebaseSyncEnabled.value) {
+                BackendTier.ENTERPRISE_FIREBASE -> {
+                    val result = authManager.login(trimmedEmail, pass, _appLanguage.value)
+                    _isAuthLoading.value = false
+                    if (result.isSuccess) {
+                        val profile = result.getOrNull()
+                        if (profile != null) {
+                            syncEObsSessionFromCurrentUser()
                             firestoreManager.syncUserToFirestore(
                                 uid = profile.uid,
                                 displayName = profile.displayName,
@@ -947,89 +1226,20 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                                 creatorCompany = profile.company
                             )
                         }
-                        _isAuthLoading.value = false
-                        silentBackgroundSync()
                         val greeting = if (_appLanguage.value == AppLanguage.ID) {
-                            "Selamat datang, ${profile.displayName} (${profile.role})!"
+                            "Selamat datang, ${profile?.displayName ?: "Inspektur"}!"
                         } else {
-                            "Welcome back, ${profile.displayName} (${profile.role})!"
+                            "Welcome back, ${profile?.displayName ?: "Inspector"}!"
                         }
+                        silentBackgroundSync()
                         _uiMessage.emit(greeting)
                         onSuccess()
-                        return@launch
-                    }
-                    is LsrRepository.GasAuthOutcome.WrongPassword -> {
-                        _isAuthLoading.value = false
-                        _authErrorMessage.value = gasOutcome.message
-                        _uiMessage.emit(gasOutcome.message)
-                        return@launch
-                    }
-                    is LsrRepository.GasAuthOutcome.ServerOutdated -> {
-                        gasFallbackNote = if (_appLanguage.value == AppLanguage.ID) {
-                            "Apps Script masih v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (Versi baru) agar sheet 'user' aktif."
-                        } else {
-                            "Apps Script is still v${gasOutcome.version.ifBlank { "3.1" }} — deploy Code.gs v4.0 (New version) to enable 'user' sheet login."
-                        }
-                    }
-                    is LsrRepository.GasAuthOutcome.UserNotFound -> {
-                        gasFallbackNote = if (_appLanguage.value == AppLanguage.ID) {
-                            "Email belum ada di sheet 'user' Google Sheets."
-                        } else {
-                            "Email not found in Google Sheets 'user' tab."
-                        }
-                    }
-                    is LsrRepository.GasAuthOutcome.EmailExists -> Unit
-                    is LsrRepository.GasAuthOutcome.NetworkOrServerError -> {
-                        gasFallbackNote = gasOutcome.message
+                    } else {
+                        val fbErr = result.exceptionOrNull()?.message ?: "Login gagal."
+                        _authErrorMessage.value = fbErr
+                        _uiMessage.emit(fbErr)
                     }
                 }
-            }
-
-            val result = authManager.login(trimmedEmail, pass, _appLanguage.value)
-            _isAuthLoading.value = false
-            if (result.isSuccess) {
-                val profile = result.getOrNull()
-                if (profile != null) {
-                    syncEObsSessionFromCurrentUser()
-                    if (_isFirebaseSyncEnabled.value) {
-                        firestoreManager.syncUserToFirestore(
-                            uid = profile.uid,
-                            displayName = profile.displayName,
-                            email = profile.email,
-                            company = profile.company,
-                            position = profile.role
-                        )
-                        firestoreManager.ensureDefaultWorkspace(
-                            creatorUid = profile.uid,
-                            creatorEmail = profile.email,
-                            creatorCompany = profile.company
-                        )
-                    }
-                    if (gasEnabled) {
-                        repository.syncUserToGas(
-                            scriptUrl = _scriptUrl.value,
-                            name = profile.displayName,
-                            email = profile.email,
-                            role = profile.role,
-                            company = profile.company,
-                            uid = profile.uid,
-                            password = pass
-                        )
-                    }
-                }
-                val greeting = if (_appLanguage.value == AppLanguage.ID) {
-                    "Selamat datang, ${profile?.displayName ?: "Inspektur"}!"
-                } else {
-                    "Welcome back, ${profile?.displayName ?: "Inspector"}!"
-                }
-                silentBackgroundSync()
-                _uiMessage.emit(greeting)
-                onSuccess()
-            } else {
-                val fbErr = result.exceptionOrNull()?.message ?: "Login gagal."
-                val combinedErr = if (!gasFallbackNote.isNullOrBlank()) "$fbErr\n• $gasFallbackNote" else fbErr
-                _authErrorMessage.value = combinedErr
-                _uiMessage.emit(combinedErr)
             }
         }
     }
@@ -1047,120 +1257,126 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isAuthLoading.value = true
             _authErrorMessage.value = null
 
-            val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
-            // Pure Starter (Code.gs) mode: register directly against Google Sheets 'user' tab when Firebase is disabled
-            if (!_isFirebaseSyncEnabled.value && gasEnabled) {
-                val cleanEmail = email.trim().lowercase()
-                val resolvedUid = "gas_${cleanEmail.hashCode()}"
-                val regGas = repository.registerUserInGas(
-                    scriptUrl = _scriptUrl.value,
-                    name = displayName.trim(),
-                    email = cleanEmail,
-                    role = role.trim().ifBlank { "Lead HSE Inspector" },
-                    company = company.trim().ifBlank { _companyName.value.ifBlank { "HSSE Tech Operations" } },
-                    password = pass,
-                    uid = resolvedUid
-                )
-                if (regGas is LsrRepository.GasAuthOutcome.Success) {
-                    val gasUser = regGas.user
-                    val profile = UserProfile(
-                        uid = gasUser.uid.ifBlank { resolvedUid },
-                        email = gasUser.email,
-                        displayName = gasUser.displayName,
-                        company = gasUser.getEffectiveCompany(),
-                        role = gasUser.getEffectiveRole(),
-                        certification = certification.ifBlank { "NEBOSH / AK3 Umum" }
-                    )
-                    authManager.loginDirectly(profile)
-                    _inspectorName.value = profile.displayName
-                    _companyName.value = profile.company
-                    _inspectorRole.value = profile.role
-                    syncEObsSessionFromCurrentUser()
-                    _isAuthLoading.value = false
-                    val msg = if (_appLanguage.value == AppLanguage.ID) {
-                        "Akun berhasil dibuat di Google Sheets untuk ${profile.displayName}!"
-                    } else {
-                        "Account created in Google Sheets for ${profile.displayName}!"
+            when (_activeBackendTier.value) {
+                BackendTier.STARTER_GAS -> {
+                    val gasEnabled = _isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)
+                    if (!gasEnabled) {
+                        _isAuthLoading.value = false
+                        val err = if (_appLanguage.value == AppLanguage.ID) {
+                            "URL Google Apps Script (/exec) belum diatur. Isi di Portal Start atau Setup Database Admin dulu."
+                        } else {
+                            "Google Apps Script (/exec) URL is not configured. Set it in Portal Setup or Admin Setup first."
+                        }
+                        _authErrorMessage.value = err
+                        _uiMessage.emit(err)
+                        return@launch
                     }
-                    _uiMessage.emit(msg)
-                    onSuccess()
-                    return@launch
-                } else if (regGas is LsrRepository.GasAuthOutcome.EmailExists) {
-                    _isAuthLoading.value = false
-                    _authErrorMessage.value = regGas.message
-                    _uiMessage.emit(regGas.message)
-                    return@launch
-                } else if (regGas is LsrRepository.GasAuthOutcome.NetworkOrServerError) {
-                    _isAuthLoading.value = false
-                    _authErrorMessage.value = regGas.message
-                    _uiMessage.emit(regGas.message)
+                    val cleanEmail = email.trim().lowercase()
+                    val resolvedUid = "gas_${cleanEmail.hashCode()}"
+                    val regGas = repository.registerUserInGas(
+                        scriptUrl = _scriptUrl.value,
+                        name = displayName.trim(),
+                        email = cleanEmail,
+                        role = role.trim().ifBlank { "Lead HSE Inspector" },
+                        company = company.trim().ifBlank { _companyName.value.ifBlank { "HSSE Tech Operations" } },
+                        password = pass,
+                        uid = resolvedUid
+                    )
+                    if (regGas is LsrRepository.GasAuthOutcome.Success) {
+                        val gasUser = regGas.user
+                        val profile = UserProfile(
+                            uid = gasUser.uid.ifBlank { resolvedUid },
+                            email = gasUser.email,
+                            displayName = gasUser.displayName,
+                            company = gasUser.getEffectiveCompany(),
+                            role = gasUser.getEffectiveRole(),
+                            certification = certification.ifBlank { "NEBOSH / AK3 Umum" },
+                            photoUrl = EObsRepository.normalizeLh3Url(gasUser.photoURL.orEmpty())
+                        )
+                        authManager.loginDirectly(profile)
+                        _inspectorName.value = profile.displayName
+                        _companyName.value = profile.company
+                        _inspectorRole.value = profile.role
+                        syncEObsSessionFromCurrentUser()
+                        _isAuthLoading.value = false
+                        val msg = if (_appLanguage.value == AppLanguage.ID) {
+                            "Akun berhasil dibuat di Google Sheets untuk ${profile.displayName}!"
+                        } else {
+                            "Account created in Google Sheets for ${profile.displayName}!"
+                        }
+                        _uiMessage.emit(msg)
+                        onSuccess()
+                    } else if (regGas is LsrRepository.GasAuthOutcome.EmailExists) {
+                        _isAuthLoading.value = false
+                        _authErrorMessage.value = regGas.message
+                        _uiMessage.emit(regGas.message)
+                    } else if (regGas is LsrRepository.GasAuthOutcome.NetworkOrServerError) {
+                        _isAuthLoading.value = false
+                        _authErrorMessage.value = regGas.message
+                        _uiMessage.emit(regGas.message)
+                    } else {
+                        _isAuthLoading.value = false
+                        val err = if (_appLanguage.value == AppLanguage.ID) "Registrasi Google Sheets gagal." else "Google Sheets registration failed."
+                        _authErrorMessage.value = err
+                        _uiMessage.emit(err)
+                    }
                     return@launch
                 }
-            }
 
-            val result = authManager.register(
-                email = email,
-                pass = pass,
-                displayName = displayName,
-                company = company,
-                role = role,
-                certification = certification,
-                language = _appLanguage.value
-            )
-            if (result.isSuccess) {
-                val profile = result.getOrNull()
-                if (profile != null) {
-                    syncEObsSessionFromCurrentUser()
-                    if (_isFirebaseSyncEnabled.value) {
-                        firestoreManager.syncUserToFirestore(
-                            uid = profile.uid,
-                            displayName = profile.displayName,
-                            email = profile.email,
-                            company = profile.company,
-                            position = profile.role
-                        )
-                        firestoreManager.ensureDefaultWorkspace(
-                            creatorUid = profile.uid,
-                            creatorEmail = profile.email,
-                            creatorCompany = profile.company
-                        )
+                BackendTier.GROWTH_CLOUDFLARE -> {
+                    _isAuthLoading.value = false
+                    val err = if (_appLanguage.value == AppLanguage.ID) {
+                        "Akun Cloudflare SaaS didaftarkan oleh Admin Tenant. Gunakan tab Masuk dengan username & kode akses Anda."
+                    } else {
+                        "Cloudflare SaaS accounts are provisioned by your Tenant Admin. Use Sign In with your username & access code."
                     }
-                    if (gasEnabled) {
-                        val regGas = repository.registerUserInGas(
-                            scriptUrl = _scriptUrl.value,
-                            name = profile.displayName,
-                            email = profile.email,
-                            role = profile.role,
-                            company = profile.company,
-                            password = pass,
-                            uid = profile.uid
-                        )
-                        if (regGas is LsrRepository.GasAuthOutcome.EmailExists) {
-                            repository.syncUserToGas(
-                                scriptUrl = _scriptUrl.value,
-                                name = profile.displayName,
-                                email = profile.email,
-                                role = profile.role,
-                                company = profile.company,
+                    _authErrorMessage.value = err
+                    _uiMessage.emit(err)
+                    return@launch
+                }
+
+                BackendTier.ENTERPRISE_FIREBASE -> {
+                    val result = authManager.register(
+                        email = email,
+                        pass = pass,
+                        displayName = displayName,
+                        company = company,
+                        role = role,
+                        certification = certification,
+                        language = _appLanguage.value
+                    )
+                    if (result.isSuccess) {
+                        val profile = result.getOrNull()
+                        if (profile != null) {
+                            syncEObsSessionFromCurrentUser()
+                            firestoreManager.syncUserToFirestore(
                                 uid = profile.uid,
-                                password = pass
+                                displayName = profile.displayName,
+                                email = profile.email,
+                                company = profile.company,
+                                position = profile.role
+                            )
+                            firestoreManager.ensureDefaultWorkspace(
+                                creatorUid = profile.uid,
+                                creatorEmail = profile.email,
+                                creatorCompany = profile.company
                             )
                         }
+                        _isAuthLoading.value = false
+                        val msg = if (_appLanguage.value == AppLanguage.ID) {
+                            "Akun HSE berhasil dibuat untuk ${profile?.displayName ?: displayName}!"
+                        } else {
+                            "HSE Account successfully created for ${profile?.displayName ?: displayName}!"
+                        }
+                        _uiMessage.emit(msg)
+                        onSuccess()
+                    } else {
+                        _isAuthLoading.value = false
+                        val errorMsg = result.exceptionOrNull()?.message ?: "Registrasi gagal."
+                        _authErrorMessage.value = errorMsg
+                        _uiMessage.emit(errorMsg)
                     }
                 }
-                _isAuthLoading.value = false
-                val msg = if (_appLanguage.value == AppLanguage.ID) {
-                    "Akun HSE berhasil dibuat untuk ${profile?.displayName ?: displayName}!"
-                } else {
-                    "HSE Account successfully created for ${profile?.displayName ?: displayName}!"
-                }
-                _uiMessage.emit(msg)
-                onSuccess()
-            } else {
-                _isAuthLoading.value = false
-                val errorMsg = result.exceptionOrNull()?.message ?: "Registrasi gagal."
-                _authErrorMessage.value = errorMsg
-                _uiMessage.emit(errorMsg)
             }
         }
     }
@@ -1196,7 +1412,8 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             name = profile.displayName.ifBlank { _inspectorName.value },
             jabatan = role,
             company = company,
-            isAdmin = isAdmin
+            isAdmin = isAdmin,
+            photoUrl = profile.photoUrl
         )
         _eobsUser.value = activeUser
 
@@ -1288,7 +1505,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isAuthLoading.value = true
             _authErrorMessage.value = null
             val lang = _appLanguage.value
-            val isFirebaseAccount = !profile.uid.startsWith("demo_") && !profile.uid.startsWith("gas_")
+            val isFirebaseAccount = _activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE &&
+                !profile.uid.startsWith("demo_") &&
+                !profile.uid.startsWith("gas_") &&
+                !profile.uid.startsWith("cf_")
 
             if (isFirebaseAccount) {
                 val reauthRes = authManager.reauthenticateIfNeeded(currentPassword, lang)
@@ -1644,9 +1864,12 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         val comps = config.normalizedCompanies()
         val draftUsers = config.normalizedUsers()
 
-        // 1. Apply 3-tier backend routing
+        _activeBackendTier.value = config.backendTier
+
+        // 1. Apply strict 1-door backend routing
         when (config.backendTier) {
             BackendTier.STARTER_GAS -> {
+                firestoreManager.stopRealtimeListeners()
                 _isFirebaseSyncEnabled.value = false
                 sharedPrefs.edit().putBoolean("is_firebase_sync_enabled", false).apply()
 
@@ -1669,6 +1892,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     .apply()
             }
             BackendTier.GROWTH_CLOUDFLARE -> {
+                firestoreManager.stopRealtimeListeners()
                 _isFirebaseSyncEnabled.value = false
                 _isGasSyncEnabled.value = false
                 sharedPrefs.edit()
@@ -1695,6 +1919,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     .putBoolean("is_firebase_sync_enabled", true)
                     .putBoolean("is_gas_sync_enabled", false)
                     .apply()
+                firestoreManager.startRealtimeListeners()
             }
         }
 
@@ -1911,12 +2136,15 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 sharedPrefs.edit().putString("inspector_name", fallbackName).apply()
             }
         }
-        if (_area.value.isBlank()) {
-            val fallbackArea = activeProject.value?.customLocations?.firstOrNull() ?: "Main Field Area"
-            _area.value = fallbackArea
-            sharedPrefs.edit().putString("area", fallbackArea).apply()
+        if (_activeAnswers.value.isEmpty()) {
+            _area.value = ""
+            _inspectionCompany.value = ""
+            sharedPrefs.edit()
+                .remove("area_name")
+                .remove("lsr_inspection_company")
+                .apply()
         }
-        if (_inspectorName.value.isBlank() || _area.value.isBlank()) {
+        if (_inspectorName.value.isBlank()) {
             viewModelScope.launch {
                 val msg = AppStrings.get("fill_inspector_details", _appLanguage.value)
                 _uiMessage.emit(msg)
@@ -2003,11 +2231,30 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun canManageOrVerifyFinding(finding: FindingItem): Boolean {
-        val user = currentUser.value ?: return false
-        val effectiveRole = _inspectorRole.value.ifBlank { user.role }
+        val user = currentUser.value
+        val activeEmail = user?.email.orEmpty()
+        val activeName = _eobsUser.value?.name?.takeIf { it.isNotBlank() }
+            ?: _inspectorName.value.ifBlank { user?.displayName.orEmpty() }
+        val activeUid = user?.uid.orEmpty()
+        val effectiveRole = _inspectorRole.value.ifBlank { user?.role.orEmpty() }
+        if (activeEmail.isBlank() && activeName.isBlank() && activeUid.isBlank()) return false
         return canManageOrVerifyFinding(
-            userEmail = user.email,
+            userEmail = activeEmail,
             userRole = effectiveRole,
+            finding = finding,
+            userName = activeName,
+            userUid = activeUid
+        )
+    }
+
+    fun canSubmitFindingAction(finding: FindingItem): Boolean {
+        val user = currentUser.value
+        val activeEmail = user?.email.orEmpty()
+        val activeName = _eobsUser.value?.name?.takeIf { it.isNotBlank() }
+            ?: _inspectorName.value.ifBlank { user?.displayName.orEmpty() }
+        return canSubmitFindingAction(
+            userEmail = activeEmail,
+            userName = activeName,
             finding = finding
         )
     }
@@ -2045,48 +2292,50 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 actorRole = role
             )
 
-            // Sync denormalized finding and audit log to Firestore
+            // Sync denormalized finding and audit log to Firestore (Enterprise Firebase only)
             val projId = activeProject.value?.id ?: "default_proj"
-            firestoreManager.saveFindingToFirestore(
-                FirestoreFindingDocument(
-                    id = "finding_$findingId",
-                    projectId = projId,
-                    picName = picName,
-                    picEmail = picEmail,
-                    picRole = picRole,
-                    creatorName = actor,
-                    creatorEmail = email,
-                    creatorRole = role,
-                    status = "OPEN"
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                firestoreManager.saveFindingToFirestore(
+                    FirestoreFindingDocument(
+                        id = "finding_$findingId",
+                        projectId = projId,
+                        picName = picName,
+                        picEmail = picEmail,
+                        picRole = picRole,
+                        creatorName = actor,
+                        creatorEmail = email,
+                        creatorRole = role,
+                        status = "OPEN"
+                    )
                 )
-            )
-            firestoreManager.recordAuditActionLog(
-                FirestoreActionLog(
-                    findingId = "finding_$findingId",
-                    projectId = projId,
-                    actorUid = user?.uid ?: "",
-                    actorName = actor,
-                    actorRole = role,
-                    actionType = "ASSIGNED_TO_PIC",
-                    oldStatus = "OPEN",
-                    newStatus = "OPEN",
-                    remarks = "Assigned to PIC $picName ($picRole)"
+                firestoreManager.recordAuditActionLog(
+                    FirestoreActionLog(
+                        findingId = "finding_$findingId",
+                        projectId = projId,
+                        actorUid = user?.uid ?: "",
+                        actorName = actor,
+                        actorRole = role,
+                        actionType = "ASSIGNED_TO_PIC",
+                        oldStatus = "OPEN",
+                        newStatus = "OPEN",
+                        remarks = "Assigned to PIC $picName ($picRole)"
+                    )
                 )
-            )
-            firestoreManager.pushCrossUserNotification(
-                FirestoreNotification(
-                    projectId = projId,
-                    findingId = findingId.toString(),
-                    recipientEmail = picEmail,
-                    senderUid = user?.uid ?: "",
-                    senderName = actor,
-                    senderEmail = email,
-                    title = "⚠️ Tugas Temuan Baru: ${findingItem?.ruleId ?: "#$findingId"}",
-                    message = "Anda ditunjuk oleh $actor sebagai PIC di ${findingItem?.area ?: "Area Lapangan"}.",
-                    type = "ASSIGNMENT",
-                    isCritical = findingItem?.isCritical ?: false
+                firestoreManager.pushCrossUserNotification(
+                    FirestoreNotification(
+                        projectId = projId,
+                        findingId = findingId.toString(),
+                        recipientEmail = picEmail,
+                        senderUid = user?.uid ?: "",
+                        senderName = actor,
+                        senderEmail = email,
+                        title = "⚠️ Tugas Temuan Baru: ${findingItem?.ruleId ?: "#$findingId"}",
+                        message = "Anda ditunjuk oleh $actor sebagai PIC di ${findingItem?.area ?: "Area Lapangan"}.",
+                        type = "ASSIGNMENT",
+                        isCritical = findingItem?.isCritical ?: false
+                    )
                 )
-            )
+            }
 
             val msg = if (_appLanguage.value == AppLanguage.ID) {
                 "Temuan berhasil ditugaskan kepada PIC: $picName"
@@ -2112,8 +2361,20 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         evidenceNotes: String
     ) {
         viewModelScope.launch {
+            val findingItem = findings.value.find { it.id == findingId }
+            if (findingItem != null && !canSubmitFindingAction(findingItem)) {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) {
+                        "🔒 Hanya PIC yang ditugaskan (${findingItem.assignedPicName.ifBlank { "-" }}) yang dapat melakukan Take Action saat status masih Open."
+                    } else {
+                        "🔒 Only the assigned PIC (${findingItem.assignedPicName.ifBlank { "-" }}) can take action while status is Open."
+                    }
+                )
+                return@launch
+            }
             val user = currentUser.value
-            val actor = if (_inspectorName.value.isNotBlank()) _inspectorName.value else (user?.displayName ?: "Field PIC")
+            val actor = _eobsUser.value?.name?.takeIf { it.isNotBlank() }
+                ?: if (_inspectorName.value.isNotBlank()) _inspectorName.value else (user?.displayName ?: "Field PIC")
             val email = user?.email ?: ""
             val role = if (_inspectorRole.value.isNotBlank()) _inspectorRole.value else "PIC / Field Team"
 
@@ -2127,45 +2388,46 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             val projId = activeProject.value?.id ?: "default_proj"
-            firestoreManager.saveFindingToFirestore(
-                FirestoreFindingDocument(
-                    id = "finding_$findingId",
-                    projectId = projId,
-                    actionTaken = correctiveAction,
-                    status = "IN_REVIEW",
-                    actionSubmittedByUid = user?.uid ?: "",
-                    actionSubmittedTimestamp = System.currentTimeMillis()
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                firestoreManager.saveFindingToFirestore(
+                    FirestoreFindingDocument(
+                        id = "finding_$findingId",
+                        projectId = projId,
+                        actionTaken = correctiveAction,
+                        status = "IN_REVIEW",
+                        actionSubmittedByUid = user?.uid ?: "",
+                        actionSubmittedTimestamp = System.currentTimeMillis()
+                    )
                 )
-            )
-            firestoreManager.recordAuditActionLog(
-                FirestoreActionLog(
-                    findingId = "finding_$findingId",
-                    projectId = projId,
-                    actorUid = user?.uid ?: "",
-                    actorName = actor,
-                    actorRole = role,
-                    actionType = "ACTION_SUBMITTED",
-                    oldStatus = "OPEN",
-                    newStatus = "IN_REVIEW",
-                    remarks = correctiveAction
+                firestoreManager.recordAuditActionLog(
+                    FirestoreActionLog(
+                        findingId = "finding_$findingId",
+                        projectId = projId,
+                        actorUid = user?.uid ?: "",
+                        actorName = actor,
+                        actorRole = role,
+                        actionType = "ACTION_SUBMITTED",
+                        oldStatus = "OPEN",
+                        newStatus = "IN_REVIEW",
+                        remarks = correctiveAction
+                    )
                 )
-            )
-            val findingItem = findings.value.find { it.id == findingId }
-            firestoreManager.pushCrossUserNotification(
-                FirestoreNotification(
-                    projectId = projId,
-                    findingId = findingId.toString(),
-                    recipientUid = findingItem?.inspectorUid ?: "",
-                    recipientEmail = findingItem?.inspectorEmail ?: "",
-                    senderUid = user?.uid ?: "",
-                    senderName = actor,
-                    senderEmail = email,
-                    title = "🛠️ Perbaikan Diajukan: ${findingItem?.ruleId ?: "#$findingId"}",
-                    message = "$actor mengajukan tindakan perbaikan di ${findingItem?.area ?: "Area"}. Silakan verifikasi.",
-                    type = "ACTION_SUBMITTED",
-                    isCritical = false
+                firestoreManager.pushCrossUserNotification(
+                    FirestoreNotification(
+                        projectId = projId,
+                        findingId = findingId.toString(),
+                        recipientUid = findingItem?.inspectorUid ?: "",
+                        recipientEmail = findingItem?.inspectorEmail ?: "",
+                        senderUid = user?.uid ?: "",
+                        senderName = actor,
+                        senderEmail = email,
+                        title = "🛠️ Perbaikan Diajukan: ${findingItem?.ruleId ?: "#$findingId"}",
+                        message = "$actor mengajukan tindakan perbaikan di ${findingItem?.area ?: "Area"}. Silakan verifikasi.",
+                        type = "ACTION_SUBMITTED",
+                        isCritical = false
+                    )
                 )
-            )
+            }
 
             val msg = if (_appLanguage.value == AppLanguage.ID) {
                 "Tindakan perbaikan berhasil diajukan untuk review auditor."
@@ -2195,9 +2457,19 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             if (findingItem != null && !canManageOrVerifyFinding(findingItem)) {
                 _uiMessage.emit(
                     if (_appLanguage.value == AppLanguage.ID) {
-                        "🔒 Akses ditolak (Segregation of Duties): hanya Auditor/Lead HSE non-PIC yang dapat menutup temuan."
+                        "🔒 Akses ditolak: hanya pembuat temuan (${findingItem.inspectorName.ifBlank { "Creator" }}) yang dapat memberi bintang & menutup temuan."
                     } else {
-                        "🔒 Access denied (Segregation of Duties): only an authorized non-PIC HSE Lead/Auditor can close findings."
+                        "🔒 Access denied: only the creator (${findingItem.inspectorName.ifBlank { "Creator" }}) can rate & confirm close."
+                    }
+                )
+                return@launch
+            }
+            if (findingItem != null && findingItem.status.uppercase() !in setOf("ACTION_SUBMITTED", "IN_REVIEW", "IN_PROGRESS")) {
+                _uiMessage.emit(
+                    if (_appLanguage.value == AppLanguage.ID) {
+                        "⏳ Belum bisa ditutup: tunggu PIC melakukan Take Action (status In Progress) terlebih dahulu."
+                    } else {
+                        "⏳ Cannot close yet: awaiting PIC Take Action (In Progress) first."
                     }
                 )
                 return@launch
@@ -2217,45 +2489,47 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             val projId = activeProject.value?.id ?: "default_proj"
-            firestoreManager.saveFindingToFirestore(
-                FirestoreFindingDocument(
-                    id = "finding_$findingId",
-                    projectId = projId,
-                    status = "CLOSED",
-                    picRating = rating,
-                    verificationRemarks = comment,
-                    verifiedByUid = user?.uid ?: "",
-                    verifiedTimestamp = System.currentTimeMillis()
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                firestoreManager.saveFindingToFirestore(
+                    FirestoreFindingDocument(
+                        id = "finding_$findingId",
+                        projectId = projId,
+                        status = "CLOSED",
+                        picRating = rating,
+                        verificationRemarks = comment,
+                        verifiedByUid = user?.uid ?: "",
+                        verifiedTimestamp = System.currentTimeMillis()
+                    )
                 )
-            )
-            firestoreManager.recordAuditActionLog(
-                FirestoreActionLog(
-                    findingId = "finding_$findingId",
-                    projectId = projId,
-                    actorUid = user?.uid ?: "",
-                    actorName = actor,
-                    actorRole = role,
-                    actionType = "VERIFIED_AND_CLOSED",
-                    oldStatus = "IN_REVIEW",
-                    newStatus = "CLOSED",
-                    remarks = comment,
-                    rating = rating
+                firestoreManager.recordAuditActionLog(
+                    FirestoreActionLog(
+                        findingId = "finding_$findingId",
+                        projectId = projId,
+                        actorUid = user?.uid ?: "",
+                        actorName = actor,
+                        actorRole = role,
+                        actionType = "VERIFIED_AND_CLOSED",
+                        oldStatus = "IN_REVIEW",
+                        newStatus = "CLOSED",
+                        remarks = comment,
+                        rating = rating
+                    )
                 )
-            )
-            firestoreManager.pushCrossUserNotification(
-                FirestoreNotification(
-                    projectId = projId,
-                    findingId = findingId.toString(),
-                    recipientEmail = findingItem?.assignedPicEmail ?: "",
-                    senderUid = user?.uid ?: "",
-                    senderName = actor,
-                    senderEmail = email,
-                    title = "✅ Temuan Ditutup ($rating/5 ⭐): ${findingItem?.ruleId ?: "#$findingId"}",
-                    message = "Audit di ${findingItem?.area ?: "Area"} telah diverifikasi & ditutup oleh $actor.",
-                    type = "CLOSED",
-                    isCritical = false
+                firestoreManager.pushCrossUserNotification(
+                    FirestoreNotification(
+                        projectId = projId,
+                        findingId = findingId.toString(),
+                        recipientEmail = findingItem?.assignedPicEmail ?: "",
+                        senderUid = user?.uid ?: "",
+                        senderName = actor,
+                        senderEmail = email,
+                        title = "✅ Temuan Ditutup ($rating/5 ⭐): ${findingItem?.ruleId ?: "#$findingId"}",
+                        message = "Audit di ${findingItem?.area ?: "Area"} telah diverifikasi & ditutup oleh $actor.",
+                        type = "CLOSED",
+                        isCritical = false
+                    )
                 )
-            )
+            }
 
             val msg = if (_appLanguage.value == AppLanguage.ID) {
                 "Temuan berhasil diverifikasi dan DITUTUP dengan Rating $rating ⭐"
@@ -2305,40 +2579,42 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             val projId = activeProject.value?.id ?: "default_proj"
-            firestoreManager.saveFindingToFirestore(
-                FirestoreFindingDocument(
-                    id = "finding_$findingId",
-                    projectId = projId,
-                    status = "REJECTED"
+            if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                firestoreManager.saveFindingToFirestore(
+                    FirestoreFindingDocument(
+                        id = "finding_$findingId",
+                        projectId = projId,
+                        status = "REJECTED"
+                    )
                 )
-            )
-            firestoreManager.recordAuditActionLog(
-                FirestoreActionLog(
-                    findingId = "finding_$findingId",
-                    projectId = projId,
-                    actorUid = user?.uid ?: "",
-                    actorName = actor,
-                    actorRole = role,
-                    actionType = "REOPENED_BY_INSPECTOR",
-                    oldStatus = "IN_REVIEW",
-                    newStatus = "REJECTED",
-                    remarks = reopenReason
+                firestoreManager.recordAuditActionLog(
+                    FirestoreActionLog(
+                        findingId = "finding_$findingId",
+                        projectId = projId,
+                        actorUid = user?.uid ?: "",
+                        actorName = actor,
+                        actorRole = role,
+                        actionType = "REOPENED_BY_INSPECTOR",
+                        oldStatus = "IN_REVIEW",
+                        newStatus = "REJECTED",
+                        remarks = reopenReason
+                    )
                 )
-            )
-            firestoreManager.pushCrossUserNotification(
-                FirestoreNotification(
-                    projectId = projId,
-                    findingId = findingId.toString(),
-                    recipientEmail = findingItem?.assignedPicEmail ?: "",
-                    senderUid = user?.uid ?: "",
-                    senderName = actor,
-                    senderEmail = email,
-                    title = "🔄 Perbaikan Ditolak: ${findingItem?.ruleId ?: "#$findingId"}",
-                    message = "Catatan $actor: $reopenReason",
-                    type = "REOPENED",
-                    isCritical = true
+                firestoreManager.pushCrossUserNotification(
+                    FirestoreNotification(
+                        projectId = projId,
+                        findingId = findingId.toString(),
+                        recipientEmail = findingItem?.assignedPicEmail ?: "",
+                        senderUid = user?.uid ?: "",
+                        senderName = actor,
+                        senderEmail = email,
+                        title = "🔄 Perbaikan Ditolak: ${findingItem?.ruleId ?: "#$findingId"}",
+                        message = "Catatan $actor: $reopenReason",
+                        type = "REOPENED",
+                        isCritical = true
+                    )
                 )
-            )
+            }
             val msg = if (_appLanguage.value == AppLanguage.ID) {
                 "Temuan ditolak dan dibuka kembali untuk perbaikan ulang."
             } else {
@@ -2364,7 +2640,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             val actor = if (_inspectorName.value.isNotBlank()) _inspectorName.value else (user?.displayName ?: "User")
             val email = user?.email ?: ""
             val role = if (_inspectorRole.value.isNotBlank()) _inspectorRole.value else "HSE Team"
-            val projId = activeProject.value?.id ?: "lower-zakum-operations"
+            val projId = activeProject.value?.id ?: "default_proj"
 
             val docs = repository.sendFindingCommentOrReminder(
                 findingId = findingId,
@@ -2377,8 +2653,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 projectId = projId
             )
             if (docs != null) {
-                firestoreManager.recordAuditActionLog(docs.first)
-                firestoreManager.pushCrossUserNotification(docs.second)
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                    firestoreManager.recordAuditActionLog(docs.first)
+                    firestoreManager.pushCrossUserNotification(docs.second)
+                }
                 _uiMessage.emit(if (_appLanguage.value == AppLanguage.ID) "Pesan terkirim ke tim terkait." else "Message sent to assignee.")
             }
         }
@@ -2390,7 +2668,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             val actor = if (_inspectorName.value.isNotBlank()) _inspectorName.value else (user?.displayName ?: "Inspector")
             val email = user?.email ?: ""
             val role = if (_inspectorRole.value.isNotBlank()) _inspectorRole.value else "HSE Team"
-            val projId = activeProject.value?.id ?: "lower-zakum-operations"
+            val projId = activeProject.value?.id ?: "default_proj"
 
             val defaultReminder = if (_appLanguage.value == AppLanguage.ID) {
                 "🔔 Pengingat Prioritas dari $actor: Mohon segera perbarui status tindak lanjut temuan ini."
@@ -2409,8 +2687,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 projectId = projId
             )
             if (docs != null) {
-                firestoreManager.recordAuditActionLog(docs.first)
-                firestoreManager.pushCrossUserNotification(docs.second)
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                    firestoreManager.recordAuditActionLog(docs.first)
+                    firestoreManager.pushCrossUserNotification(docs.second)
+                }
                 _uiMessage.emit(if (_appLanguage.value == AppLanguage.ID) "🔔 Reminder push notification dikirim!" else "🔔 Reminder push notification sent!")
             }
         }
@@ -2459,6 +2739,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // 1. Tampilkan cache L2 Room instan (<100ms)
+        val fbMgr = if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) firestoreManager else null
         activeFindingsPageJob = viewModelScope.launch {
             val res = repository.loadFindingsPage(
                 projectId = projectId,
@@ -2466,7 +2747,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 query = query,
                 criteria = criteria,
                 cursor = null,
-                firestoreManager = firestoreManager,
+                firestoreManager = fbMgr,
                 pageSize = LsrRepository.DEFAULT_PAGE_SIZE
             )
             res.fold(
@@ -2492,10 +2773,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // 2. Stale-While-Revalidate Delta Sync di background
-        if (projectId.isNotBlank()) {
+        // 2. Stale-While-Revalidate Delta Sync di background (Enterprise Firebase only)
+        if (fbMgr != null && projectId.isNotBlank()) {
             findingsDeltaJob = viewModelScope.launch {
-                val deltaCount = repository.revalidateFindingsDeltaIfStale(projectId, firestoreManager)
+                val deltaCount = repository.revalidateFindingsDeltaIfStale(projectId, fbMgr)
                     .getOrDefault(0)
                 if (deltaCount > 0 && _pagedFindingsState.value.items.size <= LsrRepository.DEFAULT_PAGE_SIZE * 2) {
                     refreshVisibleFindingsFromCache()
@@ -2552,6 +2833,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
     private fun executeFindingsAppend() {
         val state = _pagedFindingsState.value
         val projId = activeProject.value?.id ?: ""
+        val fbMgr = if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) firestoreManager else null
         activeFindingsPageJob = viewModelScope.launch {
             _pagedFindingsState.update { it.copy(isAppending = true, appendError = null) }
             val res = repository.loadFindingsPage(
@@ -2560,7 +2842,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 query = state.searchQuery.trim(),
                 criteria = _findingsFilterCriteria.value,
                 cursor = findingsCursor,
-                firestoreManager = firestoreManager,
+                firestoreManager = fbMgr,
                 pageSize = LsrRepository.DEFAULT_PAGE_SIZE
             )
             res.fold(
@@ -2805,7 +3087,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             if (_isCloudSyncing.value) return@launch
             _isCloudSyncing.value = true
             try {
-                firestoreManager.syncDeltaForActiveProject()
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                    firestoreManager.syncDeltaForActiveProject()
+                }
                 if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     val pullRes = repository.pullFromGasWebhook(_scriptUrl.value)
                     if (pullRes.isSuccess) {
@@ -2848,8 +3132,10 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             _isCloudSyncing.value = true
             var gasSummary = ""
             try {
-                firestoreManager.refreshData()
-                firestoreManager.syncDeltaForActiveProject()
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                    firestoreManager.refreshData()
+                    firestoreManager.syncDeltaForActiveProject()
+                }
                 SyncScheduler.enqueueImmediateSync(getApplication())
 
                 if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
@@ -2888,9 +3174,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                 _isCloudSyncing.value = false
             }
             val msg = if (_appLanguage.value == AppLanguage.ID) {
-                "Sinkronisasi instan Cloud & Google Sheets selesai$gasSummary."
+                "Sinkronisasi selesai$gasSummary."
             } else {
-                "Instant Cloud & Google Sheets sync complete$gasSummary."
+                "Sync complete$gasSummary."
             }
             _uiMessage.emit(msg)
         }
@@ -2901,7 +3187,9 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isCloudSyncing.value = true
             try {
-                firestoreManager.syncDeltaForActiveProject()
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE) {
+                    firestoreManager.syncDeltaForActiveProject()
+                }
                 if (_isGasSyncEnabled.value && SecurityNetworkClient.isValidHttpsUrl(_scriptUrl.value)) {
                     repository.pullFromGasWebhook(_scriptUrl.value).onSuccess { stats ->
                         applyPulledGasUsers(stats.users, stats.companies, stats.locations)
@@ -3035,9 +3323,18 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun attachSurveyQuestionPhoto(questionId: String, captured: CapturedEvidenceResult) {
+        _activeAnswerPhotos.update { it + (questionId to captured) }
+    }
+
+    fun clearSurveyQuestionPhoto(questionId: String) {
+        _activeAnswerPhotos.update { it - questionId }
+    }
+
     fun resetDraft() {
         viewModelScope.launch {
             repository.clearActiveAnswers()
+            _activeAnswerPhotos.value = emptyMap()
             _currentIndex.value = 0
             val msg = AppStrings.get("draft_cleared_msg", _appLanguage.value)
             _uiMessage.emit(msg)
@@ -3063,6 +3360,12 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         lateEntryReason: String = ""
     ) {
         if (_isSubmitting.value) return
+        if (_area.value.isBlank() || _inspectionCompany.value.isBlank()) {
+            viewModelScope.launch {
+                _uiMessage.emit(AppStrings.get("lsr_context_required_title", _appLanguage.value))
+            }
+            return
+        }
         _isSubmitting.value = true
         viewModelScope.launch {
             try {
@@ -3103,6 +3406,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
 
                 val user = currentUser.value
                 val projId = activeProject.value?.id ?: ""
+                val inspectedCompany = _inspectionCompany.value.trim()
                 val result = repository.submitInspection(
                     inspectorName = _inspectorName.value,
                     area = _area.value,
@@ -3116,17 +3420,18 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                     userUid = user?.uid ?: "",
                     userEmail = user?.email ?: "",
                     projectId = projId,
-                    company = _companyName.value,
+                    company = inspectedCompany,
                     notifPicAlerts = _notifPicAlerts.value,
                     notifCriticalAlerts = _notifCriticalAlerts.value,
                     locationFix = locationFix,
                     entryFlag = entryFlag,
                     incidentDate = incidentDate,
-                    lateEntryReason = lateEntryReason
+                    lateEntryReason = lateEntryReason,
+                    answerPhotos = _activeAnswerPhotos.value
                 )
 
-                // Push cross-user notifications for newly assigned PICs & critical alerts
-                if (projId.isNotBlank()) {
+                // Push cross-user notifications for newly assigned PICs & critical alerts (Enterprise Firebase only)
+                if (_activeBackendTier.value == BackendTier.ENTERPRISE_FIREBASE && projId.isNotBlank()) {
                     val itemMap = applicableItems.associateBy { it.id }
                     activeList.filter { it.answer == AnswerType.NO.name }.forEach { ans ->
                         val rule = itemMap[ans.questionId]
@@ -3154,7 +3459,7 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
                                     senderName = _inspectorName.value,
                                     senderEmail = user?.email ?: "",
                                     title = "🚨 Temuan Kritis LSR: ${ans.questionId}",
-                                    message = "Risiko fatal di ${_area.value} (${_companyName.value}): ${rule.item_text}",
+                                    message = "Risiko fatal di ${_area.value} ($inspectedCompany): ${rule.item_text}",
                                     type = "CRITICAL",
                                     isCritical = true,
                                     isBroadcast = true
@@ -3168,6 +3473,13 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (result.isSuccess) {
                     _uiMessage.emit(AppStrings.get("inspection_success_msg", _appLanguage.value))
+                    _activeAnswerPhotos.value = emptyMap()
+                    _area.value = ""
+                    _inspectionCompany.value = ""
+                    sharedPrefs.edit()
+                        .remove("area_name")
+                        .remove("lsr_inspection_company")
+                        .apply()
                     _isInspecting.value = false
                     _currentIndex.value = 0
                 } else {
@@ -3518,7 +3830,35 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
         onDone: () -> Unit = {}
     ) {
         if (_eobsIsSubmitting.value) return
-        val actor = _eobsUser.value?.name ?: _inspectorName.value.ifBlank { "Inspector" }
+        val actor = _eobsUser.value?.name?.takeIf { it.isNotBlank() }
+            ?: _inspectorName.value.ifBlank { currentUser.value?.displayName.orEmpty().ifBlank { "Inspector" } }
+        val isId = _appLanguage.value == AppLanguage.ID
+        val normalizedTarget = newStatus.trim()
+        val guardFailure: String? = when {
+            normalizedTarget.equals("In Progress", ignoreCase = true) -> {
+                if (!EObsTrackerStats.canUserTakeEObsAction(entity, actor)) {
+                    if (isId) "🔒 Hanya PIC yang ditugaskan (${entity.assignedTo.ifBlank { "-" }}) yang dapat melakukan Take Action saat status Open."
+                    else "🔒 Only the assigned PIC (${entity.assignedTo.ifBlank { "-" }}) can take action while status is Open."
+                } else null
+            }
+            normalizedTarget.equals("Closed", ignoreCase = true) -> {
+                if (!EObsTrackerStats.canUserConfirmCloseEObs(entity, actor)) {
+                    if (isId) "🔒 Hanya pembuat observasi (${entity.reportedBy.ifBlank { "-" }}) yang dapat Confirm Close & beri bintang setelah status In Progress."
+                    else "🔒 Only the creator (${entity.reportedBy.ifBlank { "-" }}) can confirm close & rate once status is In Progress."
+                } else null
+            }
+            normalizedTarget.equals("Open", ignoreCase = true) -> {
+                if (!EObsTrackerStats.canUserReopenEObs(entity, actor)) {
+                    if (isId) "🔒 Hanya pembuat observasi (${entity.reportedBy.ifBlank { "-" }}) yang dapat membuka ulang observasi ini."
+                    else "🔒 Only the creator (${entity.reportedBy.ifBlank { "-" }}) can reopen this observation."
+                } else null
+            }
+            else -> null
+        }
+        if (guardFailure != null) {
+            viewModelScope.launch { _uiMessage.emit(guardFailure) }
+            return
+        }
         _eobsIsSubmitting.value = true
         viewModelScope.launch {
             try {
@@ -3623,10 +3963,31 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             return sha256Hex(clean) == DEFAULT_ADMIN_PASSWORD_HASH
         }
 
+        fun canSubmitFindingAction(
+            userEmail: String,
+            userName: String,
+            finding: FindingItem
+        ): Boolean {
+            val statusNorm = finding.status.trim().uppercase()
+            if (statusNorm !in setOf("OPEN", "REOPENED", "")) return false
+            val cleanEmail = userEmail.trim().lowercase()
+            val cleanPicEmail = finding.assignedPicEmail.trim().lowercase()
+            val hasPicEmail = cleanPicEmail.isNotBlank()
+            val hasPicName = finding.assignedPicName.isNotBlank() &&
+                !finding.assignedPicName.equals("Unassigned / HSE Field Team", ignoreCase = true)
+            if (!hasPicEmail && !hasPicName) return false
+            val emailMatch = hasPicEmail && cleanEmail.isNotBlank() && cleanEmail == cleanPicEmail
+            val nameMatch = hasPicName && userName.isNotBlank() &&
+                EObsTrackerStats.isSamePerson(userName, finding.assignedPicName)
+            return emailMatch || nameMatch
+        }
+
         fun canManageOrVerifyFinding(
             userEmail: String,
             userRole: String,
-            finding: FindingItem
+            finding: FindingItem,
+            userName: String = "",
+            userUid: String = ""
         ): Boolean {
             val cleanRole = userRole.trim().lowercase()
             val isPrivilegedRole = cleanRole.contains("lead") ||
@@ -3641,8 +4002,33 @@ class LsrViewModel(application: Application) : AndroidViewModel(application) {
             if (isContractorOnlyPic || !isPrivilegedRole) return false
             val cleanEmail = userEmail.trim().lowercase()
             val cleanPicEmail = finding.assignedPicEmail.trim().lowercase()
-            val isAssignedPic = cleanEmail.isNotBlank() && cleanPicEmail.isNotBlank() && cleanEmail == cleanPicEmail
-            return !isAssignedPic
+            val isAssignedPic = (cleanEmail.isNotBlank() && cleanPicEmail.isNotBlank() && cleanEmail == cleanPicEmail) ||
+                (userName.isNotBlank() && finding.assignedPicName.isNotBlank() &&
+                    EObsTrackerStats.isSamePerson(userName, finding.assignedPicName))
+            if (isAssignedPic) return false
+
+            // Creator / Raiser enforcement: only the person who raised the observation can confirm close / reopen
+            val uidMatch = userUid.isNotBlank() && finding.inspectorUid.isNotBlank() &&
+                userUid.trim() == finding.inspectorUid.trim()
+            val emailMatch = cleanEmail.isNotBlank() && finding.inspectorEmail.isNotBlank() &&
+                cleanEmail == finding.inspectorEmail.trim().lowercase()
+            val nameMatch = userName.isNotBlank() && finding.inspectorName.isNotBlank() &&
+                EObsTrackerStats.isSamePerson(userName, finding.inspectorName)
+            val legacyLocalEmailMatch = finding.inspectorEmail.isBlank() && finding.inspectorUid.isBlank() &&
+                userName.isBlank() && finding.inspectorName.isNotBlank() && cleanEmail.isNotBlank() &&
+                cleanEmail.substringBefore("@").contains(finding.inspectorName.trim().lowercase())
+            return uidMatch || emailMatch || nameMatch || legacyLocalEmailMatch
+        }
+
+        fun filterRosterByCompany(
+            roster: List<TeamRosterMember>,
+            company: String
+        ): List<TeamRosterMember> {
+            val clean = company.trim()
+            if (clean.isBlank()) return emptyList()
+            return roster.filter { member ->
+                EObsTrackerStats.isSameCompany(member.department, clean)
+            }
         }
 
         fun mergeDirectoryUsers(

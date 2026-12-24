@@ -11,13 +11,13 @@ Dokumen ini menyatukan **status arsitektur sistem terkini**, **arsitektur Anti-M
 | **Application Name / ID / Version** | **HSSE.Tech** (`com.lowerzakum.lsr`, **Version 1.1** `versionCode = 2`, **© 2025 HSSE.Tech**) |
 | **Firebase Project** | `lowerzakum-482af` |
 | **Android SDK / Language** | Min SDK 24, Target/Compile SDK 36, Kotlin `2.2.10`, AGP `9.5.3`, KSP `2.3.6` |
-| **UI Layer** | Clean Splash (`HsseSplashScreen.kt`, tanpa loading bar) + Clean Header & Rich Sidebar (`HsseSidebarDrawer.kt`) + **3-Item Floating `+` Bottom Bar** (`Activity`, floating `+` **LSR/e.Obs** kontekstual, `Dashboard`) + Unified Feed + `IntegrityVerifierScreen` (`AppNavTab.INTEGRITY`) |
+| **UI Layer** | Clean Splash (`HsseSplashScreen.kt`, tanpa loading bar) + **3-Tier Portal Onboarding (`GetStartedScreen.kt`)** + Clean Header & Rich Sidebar (`HsseSidebarDrawer.kt` + kartu profil user, tanpa tombol logout) + **3-Item Floating `+` Bottom Bar** (`Issues/Activity`, floating `+` **LSR/e.Obs** adaptif, `Dashboard`) + `UnifiedActivityScreen` (isu negatif saja, kode bare tanpa kapsul + cincin severity ikon status) + `IntegrityVerifierScreen` (`AppNavTab.INTEGRITY`) |
 | **Local Storage & Vault** | Room `2.7.0` (`AppDatabase` **v8**, non-destructive `MIGRATION_3_4`..`MIGRATION_7_8`), `SecurityVault` (Android Keystore AES-256-GCM), Isolated Private Photo Vault (`filesDir/evidence_vault/`), `SharedPreferences` (dikecualikan dari cloud backup & device transfer) |
-| **Capture, GPS & Anti-Tamper** | CameraX `1.5.0` (`CameraXCaptureDialog`), Play Services Location `21.3.0` (`LocationGuard`), `ExifInterface` `1.4.2` (`EvidencePhotoHelper`), `AntiTamperCrypto` (SHA-256 Hash Chain + HMAC-SHA256), `SecurityNetworkClient` (TLS 1.3 HTTPS-only + `cleartextTrafficPermitted="false"`) |
+| **Capture, GPS & Anti-Tamper** | CameraX `1.5.0` (`CameraXCaptureDialog`, foto temuan **opsional** di e.Obs & LSR, foto profil via CameraX), Play Services Location `21.3.0` (`LocationGuard`), `ExifInterface` `1.4.2` (`EvidencePhotoHelper`), `AntiTamperCrypto` (SHA-256 Hash Chain + HMAC-SHA256), `SecurityNetworkClient` (TLS 1.3 HTTPS-only + `cleartextTrafficPermitted="false"`), semua URL gambar dinormalisasi ke `lh3` (`EObsRepository.normalizeLh3Url`) |
 | **Cloud Backend 1** | Firebase Auth, Cloud Firestore (100 MB disk cache + cursor `startAfter` + delta `updatedAt` + `audit_ledger`), Firebase Storage, FCM |
-| **Cloud Backend 2 & e.Obs** | Google Apps Script **`v4.0`** (`GoogleAppsScriptSnippet.kt` — `Audit_Ledger` + `append_ledger`) + e.Obs Dual-Gateway (**Cloudflare SaaS** `/api/login`, `/api/gateway`, `/api/tracker`, `/api/img` **atau** **Own GAS** HTTPS `/exec` + opsional Groq API) + **1-Tap Dummy Demo Accounts** |
+| **Cloud Backend 2 & e.Obs** | **3-Tier Portal** (`STARTER_GAS` default `< 50` user, `GROWTH_CLOUDFLARE` `> 50` user, `ENTERPRISE_FIREBASE`) — Google Apps Script **`v4.0`** (`GoogleAppsScriptSnippet.kt` — `Audit_Ledger` + `append_ledger` + `photo_url` + `Profile_Photos`) + e.Obs Dual-Gateway (**Cloudflare SaaS** `/api/login`, `/api/gateway`, `/api/tracker` **atau** **Own GAS** HTTPS `/exec` + opsional Groq API) |
 | **Background Engine** | WorkManager `2.12.0` (`SyncWorker`, `DraftReminderWorker`, `CacheEvictionWorker`) + Foreground Polling (`20s` dengan backoff `20s -> 40s -> 80s -> 180s`) |
-| **Test Suite** | `ScaleFeaturesUnitTest.kt` + `ExampleRobolectricTest.kt` — **32 unit tests lulus** |
+| **Test Suite** | `ScaleFeaturesUnitTest.kt` + `ExampleRobolectricTest.kt` + `ExampleUnitTest.kt` — **46 unit tests lulus** |
 
 ---
 
@@ -108,7 +108,7 @@ flowchart TD
 - **Sheet `LSR_Inspections`**: `Timestamp (ISO)`, `Timestamp (ms)`, `Inspection ID`, `Inspector Name`, `Company`, `Area / Location`, `Compliance Score (%)`, `LSR Categories`, `Total Rules`, `YES`, `NO`, `NA`, `Raw Answers JSON`.
 - **Sheet `LSR_Findings`**: `Timestamp (ISO)`, `Timestamp (ms)`, `Finding Key`, `Inspection ID`, `Inspector Name`, `Company`, `Area / Location`, `Rule ID`, `Category`, `Violation Question`, `Standard Reference`, `Severity`, `PIC Name`, `PIC Email`, `Observation Notes`, `Corrective Action`, `Status`, `Rating`, `Updated At (ms)`.
 - **Sheet `Audit_Ledger`** *(21 kolom append-only)*: `sequence_index`, `record_id`, `module`, `event_type`, `lsr_rule_id`, `category`, `status`, `actor_id`, `captured_at`, `gps_time`, `server_received_at`, `latitude`, `longitude`, `accuracy_meters`, `photo_sha256`, `prev_hash`, `record_hash`, `entry_flag`, `incident_date`, `late_entry_reason`, `hmac_signature`.
-- **Sheet `user`**: `name`, `email`, `role`, `company`, `password` (`sha256:...`), `uid`, `created_at`, `updated_at`.
+- **Sheet `user`**: `name`, `email`, `role`, `company`, `password` (`sha256:...`), `uid`, `created_at`, `updated_at`, `photo_url` (`https://lh3.googleusercontent.com/d/<FILE_ID>`).
 - **Endpoint Actions**:
   - `doGet`: `ping` (`version: "4.0"`), `sync_all`, `users`, `setup`.
   - `doPost`: `submit_inspection`, `update_finding`, `append_ledger`, `register_user`, `login_user`, `sync_user` / `upsert_user`, `setup`. Aksi `delete_*` ditolak dengan `code: "APPEND_ONLY_VIOLATION"`.

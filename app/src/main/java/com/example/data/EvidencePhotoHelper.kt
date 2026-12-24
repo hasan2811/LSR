@@ -242,6 +242,31 @@ object EvidencePhotoHelper {
         }
     }
 
+    suspend fun uploadUserProfilePhotoToFirebaseStorage(
+        localFilePath: String,
+        uid: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanPath = localFilePath.removePrefix("file://").trim()
+            val file = File(cleanPath)
+            if (!file.exists()) {
+                return@withContext Result.failure(IllegalStateException("Local profile photo missing"))
+            }
+            val safeUid = uid.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "user" }
+            val ref = FirebaseStorage.getInstance()
+                .reference
+                .child("profile_photos/$safeUid/${file.name}")
+
+            ref.putFile(Uri.fromFile(file)).await()
+            val downloadUrl = ref.downloadUrl.await().toString()
+            Log.d(TAG, "Uploaded profile photo to Firebase Storage: $downloadUrl")
+            Result.success(downloadUrl)
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase profile photo upload skipped/failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
     private fun scaleBitmapIfNeeded(bitmap: Bitmap, maxEdge: Int): Bitmap {
         val width = bitmap.width
         val height = bitmap.height

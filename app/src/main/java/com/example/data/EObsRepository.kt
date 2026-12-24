@@ -101,7 +101,8 @@ class EObsRepository(private val lsrDao: LsrDao) {
                     name = userObj.optString("name", cleanUser),
                     jabatan = userObj.optString("jabatan", ""),
                     company = userObj.optString("company", ""),
-                    isAdmin = userObj.optBoolean("isAdmin", false)
+                    isAdmin = userObj.optBoolean("isAdmin", false),
+                    photoUrl = normalizeLh3Url(userObj.optString("photoUrl", userObj.optString("photo_url", "")))
                 )
 
                 val userList = parseUserList(json.optJSONArray("userList"))
@@ -518,17 +519,17 @@ class EObsRepository(private val lsrDao: LsrDao) {
         incidentDate: String = "",
         lateEntryReason: String = ""
     ): Result<EObsObservationEntity> = withContext(Dispatchers.IO) {
-        if (capturedEvidence == null || !capturedEvidence.file.exists()) {
-            return@withContext Result.failure(IllegalArgumentException("Foto bukti wajib diambil langsung melalui Kamera Vault (Anti-Galeri)."))
-        }
         val normalizedFlag = if (entryFlag == "LATE_ENTRY") "LATE_ENTRY" else "ON_TIME"
         if (normalizedFlag == "LATE_ENTRY" && (incidentDate.isBlank() || lateEntryReason.isBlank())) {
             return@withContext Result.failure(IllegalArgumentException("Tanggal kejadian & alasan wajib diisi untuk mode LATE ENTRY."))
         }
 
+        val validPhoto = capturedEvidence?.takeIf { it.file.exists() }
         val tenantKey = config.tenantKey()
-        val capturedAt = capturedEvidence.capturedAt
-        val gpsTime = capturedEvidence.gpsTime
+        val capturedAt = validPhoto?.capturedAt ?: locationFix.capturedAt
+        val gpsTime = validPhoto?.gpsTime ?: locationFix.gpsTime
+        val photoSha256 = validPhoto?.photoSha256 ?: AntiTamperCrypto.EMPTY_PHOTO_HASH
+        val localPhotoPath = validPhoto?.file?.absolutePath ?: ""
         val obsId = "OBS-$capturedAt-${(1000..9999).random()}"
         val dateText = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(capturedAt))
         val isPositive = EObsMasterSettings.isPositiveFindingType(findingType) ||
@@ -559,7 +560,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
             accuracyMeters = locationFix.accuracyMeters,
             category = findingType,
             status = statusVal,
-            photoSha256 = capturedEvidence.photoSha256,
+            photoSha256 = photoSha256,
             prevHash = prevHash
         )
         val recordHash = AntiTamperCrypto.sha256Hex(canonical)
@@ -587,7 +588,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
             isOverdue = false,
             isSynced = false,
             pendingAction = "newReport",
-            localPhotoUri = capturedEvidence.file.absolutePath,
+            localPhotoUri = localPhotoPath,
             updatedAt = capturedAt,
             capturedAt = capturedAt,
             gpsTime = gpsTime,
@@ -595,7 +596,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
             latitude = locationFix.latitude,
             longitude = locationFix.longitude,
             accuracyMeters = locationFix.accuracyMeters,
-            photoSha256 = capturedEvidence.photoSha256,
+            photoSha256 = photoSha256,
             prevHash = prevHash,
             recordHash = recordHash,
             entryFlag = normalizedFlag,
@@ -613,7 +614,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
                 put("status", statusVal)
                 put("capturedAt", capturedAt)
                 put("gpsTime", gpsTime)
-                put("photoSha256", capturedEvidence.photoSha256)
+                put("photoSha256", photoSha256)
                 put("recordHash", recordHash)
                 put("entryFlag", normalizedFlag)
                 put("incidentDate", localDraft.incidentDate)
@@ -637,8 +638,8 @@ class EObsRepository(private val lsrDao: LsrDao) {
                 latitude = locationFix.latitude,
                 longitude = locationFix.longitude,
                 accuracyMeters = locationFix.accuracyMeters,
-                photoPath = capturedEvidence.file.absolutePath,
-                photoSha256 = capturedEvidence.photoSha256,
+                photoPath = localPhotoPath,
+                photoSha256 = photoSha256,
                 prevHash = prevHash,
                 recordHash = recordHash,
                 entryFlag = normalizedFlag,
@@ -663,8 +664,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
         }
 
         lsrDao.upsertEObsObservation(localDraft)
-        val encoded = encodeFileToBase64(capturedEvidence.file)
-            ?: return@withContext Result.success(localDraft)
+        val encoded = validPhoto?.let { encodeFileToBase64(it.file) }.orEmpty()
 
         val remoteResult = pushNewReportPayload(config, token, localDraft, reporter, encoded)
         return@withContext if (remoteResult.isSuccess) {
@@ -688,8 +688,10 @@ class EObsRepository(private val lsrDao: LsrDao) {
             val body = JSONObject().apply {
                 put("action", "newReport")
                 put("observationId", entity.observationId)
-                put("image", base64Image)
-                put("mimeType", "image/jpeg")
+                if (base64Image.isNotBlank()) {
+                    put("image", base64Image)
+                    put("mimeType", "image/jpeg")
+                }
                 put("contractor", entity.generalContractor)
                 put("location", entity.location)
                 put("date", entity.dateText)
@@ -732,9 +734,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
                 val serverReceipt = json.optLong("serverTime", System.currentTimeMillis()).takeIf { it > 0L }
                     ?: System.currentTimeMillis()
                 val remotePhotoRaw = json.optString("photoUrl", "").trim()
-                val resolvedRemotePhoto = extractDriveFileId(remotePhotoRaw)?.let {
-                    if (config.mode == EObsGatewayMode.OWN_GAS) "https://lh3.googleusercontent.com/d/$it" else remotePhotoRaw
-                } ?: remotePhotoRaw
+                val resolvedRemotePhoto = normalizeLh3Url(remotePhotoRaw)
                 val synced = entity.copy(
                     photoOfFindingUrl = resolvedRemotePhoto.ifBlank { entity.photoOfFindingUrl },
                     isSynced = true,
@@ -882,9 +882,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
                 val serverTs = json.optLong("serverTime", System.currentTimeMillis()).takeIf { it > 0L }
                     ?: System.currentTimeMillis()
                 val remoteCloseRaw = json.optString("closeOutEvidenceUrl", "").trim()
-                val resolvedCloseUrl = extractDriveFileId(remoteCloseRaw)?.let {
-                    if (config.mode == EObsGatewayMode.OWN_GAS) "https://lh3.googleusercontent.com/d/$it" else remoteCloseRaw
-                } ?: remoteCloseRaw
+                val resolvedCloseUrl = normalizeLh3Url(remoteCloseRaw)
                 val remoteAction = json.optString("correctiveAction", "").trim()
                 val synced = updatedLocal.copy(
                     correctiveAction = remoteAction.ifBlank { updatedLocal.correctiveAction },
@@ -950,16 +948,14 @@ class EObsRepository(private val lsrDao: LsrDao) {
             EObsGatewayMode.OWN_GAS -> config.effectiveGasUrl()
         }
         pending.forEach { item ->
-            if (item.pendingAction == "newReport" && item.localPhotoUri.isNotBlank()) {
-                val base64 = encodeFileToBase64(File(item.localPhotoUri))
-                if (!base64.isNullOrBlank()) {
-                    val res = pushNewReportPayload(config, token, item, reporter, base64)
-                    if (res.isSuccess) {
-                        val synced = res.getOrThrow()
-                        lsrDao.upsertEObsObservation(synced)
-                        lsrDao.markEObsObservationSynced(tenantKey, item.observationId, synced.serverReceivedAt)
-                        syncedCount++
-                    }
+            if (item.pendingAction == "newReport") {
+                val base64 = if (item.localPhotoUri.isNotBlank()) encodeFileToBase64(File(item.localPhotoUri)).orEmpty() else ""
+                val res = pushNewReportPayload(config, token, item, reporter, base64)
+                if (res.isSuccess) {
+                    val synced = res.getOrThrow()
+                    lsrDao.upsertEObsObservation(synced)
+                    lsrDao.markEObsObservationSynced(tenantKey, item.observationId, synced.serverReceivedAt)
+                    syncedCount++
                 }
             } else if (item.pendingAction == "updateReport" || item.pendingAction == "updateAction") {
                 try {
@@ -992,7 +988,7 @@ class EObsRepository(private val lsrDao: LsrDao) {
                         if (resp.isSuccessful && json != null && json.optString("status").equals("Success", true)) {
                             val serverTs = json.optLong("serverTime", System.currentTimeMillis()).takeIf { it > 0L }
                                 ?: System.currentTimeMillis()
-                            val remoteClose = json.optString("closeOutEvidenceUrl", "").trim()
+                            val remoteClose = normalizeLh3Url(json.optString("closeOutEvidenceUrl", ""))
                             val remoteAction = json.optString("correctiveAction", "").trim()
                             val synced = item.copy(
                                 correctiveAction = remoteAction.ifBlank { item.correctiveAction },
@@ -1169,23 +1165,24 @@ class EObsRepository(private val lsrDao: LsrDao) {
             return null
         }
 
+        fun normalizeLh3Url(rawUrl: String): String {
+            val clean = rawUrl.trim()
+            if (clean.isBlank()) return ""
+            if (clean.startsWith("file://") || clean.startsWith("/data/")) return clean
+            val driveId = extractDriveFileId(clean)
+            return if (driveId != null) "https://lh3.googleusercontent.com/d/$driveId" else clean
+        }
+
         fun resolveImageUrl(config: EObsGatewayConfig, rawUrl: String): String {
             val clean = rawUrl.trim()
             if (clean.isBlank()) return ""
             if (clean.startsWith("file://") || clean.startsWith("/data/")) return clean
             val driveId = extractDriveFileId(clean)
-            return when (config.mode) {
-                EObsGatewayMode.CLOUDFLARE_SAAS -> {
-                    val base = config.effectiveCloudflareUrl()
-                    when {
-                        clean.startsWith("/api/img") -> "$base$clean"
-                        driveId != null -> "$base/api/img?id=$driveId"
-                        else -> clean
-                    }
-                }
-                EObsGatewayMode.OWN_GAS -> {
-                    if (driveId != null) "https://lh3.googleusercontent.com/d/$driveId" else clean
-                }
+            if (driveId != null) return "https://lh3.googleusercontent.com/d/$driveId"
+            return if (config.mode == EObsGatewayMode.CLOUDFLARE_SAAS && clean.startsWith("/api/")) {
+                "${config.effectiveCloudflareUrl()}$clean"
+            } else {
+                clean
             }
         }
 
@@ -1218,12 +1215,12 @@ class EObsRepository(private val lsrDao: LsrDao) {
                 typeOfFinding = str("Type_of_Finding", "findingType", "typeOfFinding"),
                 typeOfHazard = str("Type_of_Hazard", "hazardType", "typeOfHazard"),
                 findingDescription = str("Finding_Description", "description", "findingDescription"),
-                photoOfFindingUrl = str("Photo_of_Finding_URL", "photoUrl", "photoOfFindingUrl"),
+                photoOfFindingUrl = normalizeLh3Url(str("Photo_of_Finding_URL", "photoUrl", "photoOfFindingUrl")),
                 findingSeverity = str("Finding_Severity", "severity", "findingSeverity"),
                 correctiveAction = str("Corrective_Action", "correctiveAction"),
                 dueDate = str("Due_Date", "dueDate"),
                 status = str("Status", "status").ifBlank { "Open" },
-                closeOutEvidenceUrl = str("Close_Out_Evidence_URL", "closeOutEvidenceUrl"),
+                closeOutEvidenceUrl = normalizeLh3Url(str("Close_Out_Evidence_URL", "closeOutEvidenceUrl")),
                 reportedBy = str("Reported_By", "reportedBy"),
                 assignedTo = str("Assigned_To", "assignedTo"),
                 rating = obj.optInt("Rating", obj.optInt("rating", 0)),

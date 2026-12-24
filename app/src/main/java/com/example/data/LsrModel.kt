@@ -258,7 +258,7 @@ data class KeysetCursor(
 )
 
 enum class DateRangeFilter {
-    ALL, TODAY, LAST_7_DAYS, LAST_30_DAYS
+    ALL, TODAY, LAST_7_DAYS, LAST_30_DAYS, CUSTOM
 }
 
 enum class AppThemeMode {
@@ -270,7 +270,9 @@ data class ActivityFilterCriteria(
     val userName: String = "",
     val lsrType: String = "",
     val company: String = "",
-    val location: String = ""
+    val location: String = "",
+    val customStartDateMs: Long? = null,
+    val customEndDateMs: Long? = null
 ) {
     val activeCount: Int
         get() = listOfNotNull(
@@ -299,6 +301,16 @@ data class ActivityFilterCriteria(
             }
             DateRangeFilter.LAST_7_DAYS -> timestamp >= now - 7L * 86_400_000L
             DateRangeFilter.LAST_30_DAYS -> timestamp >= now - 30L * 86_400_000L
+            DateRangeFilter.CUSTOM -> {
+                val s = customStartDateMs
+                val e = customEndDateMs
+                when {
+                    s != null && e != null -> timestamp in minOf(s, e)..maxOf(s, e)
+                    s != null -> timestamp >= s
+                    e != null -> timestamp <= e
+                    else -> true
+                }
+            }
         }
         if (!matchesDate) return false
 

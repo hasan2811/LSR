@@ -14,8 +14,8 @@ Dokumen ini adalah **ringkasan konteks hidup (*living snapshot*)** agar setiap s
 | **Database Lokal** | Room `2.7.0` (`AppDatabase` **v8**, migrasi non-destruktif `MIGRATION_3_4`, `MIGRATION_4_5`, `MIGRATION_5_6`, `MIGRATION_6_7`, `MIGRATION_7_8`) |
 | **Keamanan & Anti-Manipulasi** | **3 Lapis Pertahanan**: `CameraXCaptureDialog` + `LocationGuard` (Anti-Fake GPS) + `EvidencePhotoHelper` (Canvas Watermark + EXIF + `filesDir/evidence_vault/` + `photo_sha256`), `SecurityVault` (Android Keystore AES-256-GCM), `SecurityNetworkClient` (TLS 1.3 HTTPS-only + HMAC-SHA256), `AntiTamperCrypto` (SHA-256 Hash Chain), & `IntegrityVerifierScreen` (`AppNavTab.INTEGRITY`) |
 | **Splash & UI Theme** | Clean Splash (`HsseSplashScreen.kt`: helm `#059669` statis + setengah gear 8-gigi `#262626` berputar 360°, tanpa loading bar, `HSSE.Tech`, `© 2025 HSSE.Tech • Version 1.1`), Emerald `#059669` + Slate `#F8FAFC`, `AppThemeMode` (`SYSTEM`, `LIGHT`, `DARK`) |
-| **Navigasi Utama** | Clean Header + Rich Sidebar (`HsseSidebarDrawer.kt`) + **3-Item Floating `+` Bottom Bar** (`Activity`, floating `+` **LSR/e.Obs** kontekstual, `Dashboard`) di `LsrInspectionApp.kt` |
-| **Testing** | `ScaleFeaturesUnitTest.kt` + `ExampleRobolectricTest.kt` (**32 unit tests** lulus: SLA, CSV anti-injection, RBAC/SoD, score parity, 25s lock, GAS v4.0, Filter, Theme, L1 cap, TTL safety, `e.Obs` Tracker/Gateway/Company, Splash `v1.1`, Dummy Accounts, paritas ID/EN, SHA-256 Hash Chain & tamper checks, AES-256-GCM round-trip, & HTTPS+HMAC signing) |
+| **Navigasi & Portal** | **3-Tier Portal Terisolasi** (`OnboardingModels.kt`, `GetStartedScreen.kt`: `STARTER_GAS` default `< 50` user, `GROWTH_CLOUDFLARE`, `ENTERPRISE_FIREBASE`) + Clean Header + Rich Sidebar (`HsseSidebarDrawer.kt` + kartu profil user, tanpa tombol logout) + **3-Item Floating `+` Bottom Bar** (`Issues/Activity`, floating `+` **LSR/e.Obs** adaptif, `Dashboard`) |
+| **Testing** | `ScaleFeaturesUnitTest.kt` + `ExampleRobolectricTest.kt` + `ExampleUnitTest.kt` (**46 unit tests** lulus: SLA, CSV anti-injection, RBAC/SoD, score parity, 25s lock, GAS v4.0, Filter, Theme, L1 cap, TTL safety, `e.Obs` Tracker/Gateway/Company, `lh3` URL normalization, Splash `v1.1`, Onboarding 3-Tier, LSR Roster filter, paritas ID/EN, SHA-256 Hash Chain & tamper checks, AES-256-GCM round-trip, & HMAC HTTPS) |
 | **Credential & Backup Safety** | `.gitignore` memblokir `google-services.json`, `.env`, keystores, `local.properties`; `MainActivity.kt` bebas hardcoded key; `backup_rules.xml` & `data_extraction_rules.xml` mengecualikan `lsr_auth_prefs.xml` & `lsr_prefs.xml`; `network_security_config.xml` memblokir cleartext HTTP (`cleartextTrafficPermitted="false"`) |
 
 ---
@@ -42,17 +42,26 @@ Dokumen ini adalah **ringkasan konteks hidup (*living snapshot*)** agar setiap s
    - Indikator SLA otomatis: **24 jam** untuk risiko Kritis, **72 jam** untuk risiko Tinggi.
 4. **Push Notification & Komunikasi Langsung Lintas Pengguna**:
    - Token FCM perangkat disinkronkan ke `users/{uid}` (`FirestoreManager.syncFcmToken`), saluran `projects/{id}/notifications` dengan deduplikasi `remoteId`, serta pesan (`COMMENT`) dan pengingat (`REMINDER_PING`).
-5. **Pencarian & Multi-Filter Modern (`ActivityFilterSheet.kt`)**:
-   - `SleekSearchFilterBar` (`BasicTextField`) + tombol Filter obsidian + `ActivityFilterBottomSheet` (Tanggal, Pengguna, Tipe LSR, Perusahaan, Lokasi).
-6. **Skala, Cursor Pagination & Multi-Layer Smart Caching**:
+5. **Pencarian, Multi-Filter Dropdown & Clean Feed Cards (`ActivityFilterSheet.kt`, `UnifiedActivityScreen.kt`)**:
+   - `SleekSearchFilterBar` (`BasicTextField`) + tombol Filter obsidian + `ActivityFilterBottomSheet` & `DashboardFilterBottomSheet` berbasis **`SleekDropdownField`** (Scope/Modul, Status, Custom Date Range dengan `ActivityDateRangePickerDialog` satu baris, Pengguna, Tipe LSR, Perusahaan, Lokasi).
+   - Feed isu terpadu hanya menampilkan isu negatif `e.Obs` + temuan LSR `NO` (observasi positif `SA`/`SC` & LSR `YES` dihitung ke KPI Dashboard).
+   - Kartu feed (`EObsObservationCard` & `EnterpriseFindingCard`) menggunakan teks tipe **tanpa kapsul** (`UA`/`UC`/`SA`/`SC`/`NM`) dan **ikon status di dalam cincin melingkar berwarna severity** di pojok kanan atas (*Minor* kuning, *Major* oranye, *Serious/Critical* merah, *Safe* hijau).
+6. **3-Tier Portal Onboarding, Profil Foto & Normalisasi `lh3` (`GetStartedScreen.kt`, `ProfileScreen.kt`, `EObsRepository.kt`)**:
+   - Jalur default mulai dari **Starter GAS** (< 50 user, login via sheet `user` tanpa Firebase) dengan panduan upgrade ke **Cloudflare SaaS** (> 50 user) atau **Firebase** (enterprise). Tidak ada auto-default tenant enterprise sebelum user membuat/bergabung workspace sendiri.
+   - Foto profil user tampil di Sidebar & dapat diubah lewat `CameraXCaptureDialog` di `ProfileScreen` (bebas dari kartu gelap `"CONNECTED FIREBASE AUTH"`).
+   - Foto bukti temuan di form `e.Obs` & `LSR` bersifat **opsional**, dan seluruh URL gambar otomatis dinormalisasi ke `https://lh3.googleusercontent.com/d/<FILE_ID>` (`EObsRepository.normalizeLh3Url`).
+7. **LSR Context Gate & Alur SoD Konsisten (`LsrInspectionApp.kt`, `LsrViewModel.kt`, `EObsModels.kt`)**:
+   - Form LSR mewajibkan pemilihan **Area/Lokasi** dan **Perusahaan** sebelum mengisi daftar periksa; dropdown **Assign PIC** otomatis menyaring `teamRoster` sesuai perusahaan terpilih (`filterRosterByCompany`).
+   - Alur SoD: `Open` (hanya Assigned PIC dapat `Take Action` -> `In Progress`) -> `In Progress` (hanya Pembuat yang dapat `Confirm & Close` + rating bintang atau `Reopen`).
+8. **Skala, Cursor Pagination & Multi-Layer Smart Caching**:
    - Keyset `(timestamp, id)` di Room L2 + `startAfter` & `FieldPath.documentId()` di Firestore batch `25` item (**75% scroll prefetching**).
    - L1 bounded window `250` + `LruCache(200)`, Firestore `100 MB` cache, Stale-While-Revalidate delta sync (throttle 30 detik), serta `CacheEvictionWorker` 24 jam (hanya memangkas notifikasi dibaca > 30 hari dan folder legacy `evidence/`; `finding_items` dan `evidence_vault/` **tidak pernah dihapus**).
-7. **Google Apps Script Blueprint v4.0 (`GoogleAppsScriptSnippet.kt`)**:
-   - Sinkronisasi 2 arah (`doGet` + `doPost`) dengan `LockService.getScriptLock()`, `SpreadsheetApp.flush()`, *dynamic header mapping*, `sanitizeSheetText()`, **25-second Mutation Lock**, tab `user` + `APP_API_TOKEN`, dan dukungan sheet `Audit_Ledger` (`append_ledger`, penolakan `APPEND_ONLY_VIOLATION`).
-8. **Hardening Keamanan, RBAC & Segregation of Duties**:
-   - `LoginGateScreen` (Firebase Auth / GAS `login_user` / 3 **Akun Dummy 1-Tap** untuk uji offline), *Admin Database Setup Lock* (lockout 5x salah -> 30 detik), RBAC + SoD (`canManageOrVerifyFinding` & `isNotSelfPicClosure()`), anti-CSV injection, anti-double-submit (`_isSubmitting`), dan retry `SyncWorker` (termasuk outbox `AuditLedgerEvent`).
-9. **Modul Native `e.Obs` & Dual-Gateway Bebas Pilih (`EObsModels.kt`, `EObsRepository.kt`, `EObsScreen.kt`)**:
-   - **Cloudflare SaaS Gateway** (`https://app.hsse.tech` + `client_id` + JWT Bearer + AI Assist) **atau** **GAS Mandiri / Own GAS** (HTTPS `/exec` + Tracker GAS URL + opsional Groq API Key), dilengkapi cache Room v8 terisolasi per `tenantKey`, CameraX Vault, `Captured At` terkunci, `LATE ENTRY`, dan **Tracker** (*Close-Out Rate vs Open Rate*).
+9. **Google Apps Script Blueprint v4.0 (`GoogleAppsScriptSnippet.kt`)**:
+   - Sinkronisasi 2 arah (`doGet` + `doPost`) dengan `LockService.getScriptLock()`, `SpreadsheetApp.flush()`, *dynamic header mapping*, `sanitizeSheetText()`, **25-second Mutation Lock**, tab `user` (termasuk kolom `photo_url` & folder `Profile_Photos`), `findingPhotos` untuk LSR, `APP_API_TOKEN`, dan sheet `Audit_Ledger` (`append_ledger`, penolakan `APPEND_ONLY_VIOLATION`).
+10. **Hardening Keamanan, RBAC & Segregation of Duties**:
+    - `LoginGateScreen` (GAS `login_user` / Cloudflare `/api/login` / Firebase Auth), *Admin Database Setup Lock* (lockout 5x salah -> 30 detik), RBAC + SoD (`canManageOrVerifyFinding` & `isNotSelfPicClosure()`), anti-CSV injection, anti-double-submit (`_isSubmitting`), dan retry `SyncWorker` (termasuk outbox `AuditLedgerEvent`).
+11. **Modul Native `e.Obs` & Dual-Gateway Bebas Pilih (`EObsModels.kt`, `EObsRepository.kt`, `EObsScreen.kt`)**:
+    - **Cloudflare SaaS Gateway** (`https://app.hsse.tech` + `client_id` + JWT Bearer + AI Assist) **atau** **GAS Mandiri / Own GAS** (HTTPS `/exec` + Tracker GAS URL + opsional Groq API Key), dilengkapi cache Room v8 terisolasi per `tenantKey`, CameraX Vault, `Captured At` terkunci, `LATE ENTRY`, dan **Tracker** (*Close-Out Rate vs Open Rate*).
 
 ---
 

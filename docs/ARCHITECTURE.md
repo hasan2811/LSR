@@ -12,7 +12,7 @@ flowchart TD
     subgraph UI_Layer ["Presentation Layer (Jetpack Compose M3)"]
         Activity["MainActivity.kt (Single Activity + HsseSplashScreen)"]
         AppShell["LsrInspectionApp.kt (ModalNavigationDrawer + 3-Item Floating '+' Bottom Bar)"]
-        Screens["Screens & Dialogs:\n• LoginGateScreen • DashboardScreen\n• UnifiedActivityScreen / FeedScreen • EObsScreen\n• FindingsScreen & FindingDetailScreen\n• IntegrityVerifierScreen (Verify Integrity)\n• CameraXCaptureDialog (Live Camera + GPS)\n• SettingsScreen & ProfileScreen"]
+        Screens["Screens & Dialogs:\n• GetStartedScreen (3-Tier Onboarding) • LoginGateScreen\n• DashboardScreen • UnifiedActivityScreen / FeedScreen • EObsScreen\n• FindingsScreen & FindingDetailScreen\n• IntegrityVerifierScreen (Verify Integrity)\n• CameraXCaptureDialog (Live Camera + GPS)\n• SettingsScreen & ProfileScreen (Photo Vault + lh3)"]
     end
 
     subgraph Security_Layer ["Anti-Manipulation Security Layer (com.example.security)"]
@@ -60,12 +60,14 @@ flowchart TD
 
 ### 2.1 Presentation Layer (`com.example.ui`)
 - **Single-Activity Architecture**: [`MainActivity.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/MainActivity.kt) menjalankan `enableEdgeToEdge()`, inisialisasi Firebase (`lowerzakum-482af`), dan `HsseSplashScreen` (animasi helm `#059669` + half-gear `#262626` berputar 360°, tanpa loading bar, `HSSE.Tech`, `© 2025 HSSE.Tech • Version 1.1`).
-- **Root Screen Shell**: [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) mengelola `ModalNavigationDrawer` (`HsseSidebarDrawerContent`), header bersih (`☰ HSSE Tech`, Notifikasi, Profil), **Bottom Bar 3 Tombol dengan Floating Center `+` CTA** (otomatis membuka Form `LSR` atau `e.Obs` sesuai modul Feed aktif), `SurveyView`, `EObsNewObservationForm`, dan `SubmitConfirmationDialog` (dengan cek `LocationGuard` real-time & mode `LATE ENTRY`).
-- **Komponen Keamanan & Layar Fitur** (`com.example.ui.components` & `com.example.ui.screens`):
+- **Root Screen Shell**: [`LsrInspectionApp.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/ui/LsrInspectionApp.kt) mengelola `ModalNavigationDrawer` (`HsseSidebarDrawerContent` dengan kartu profil user & tanpa tombol logout), header bersih (judul halaman aktif, Notifikasi, Profil), **Bottom Bar 3 Tombol dengan Floating Center `+` CTA** (otomatis membuka Form `LSR` atau `e.Obs` sesuai modul aktif), `SurveyView` (dengan context gate Area + Company, dropdown PIC per company, & foto opsional CameraX saat `NO`), `EObsNewObservationForm`, dan `SubmitConfirmationDialog` (dengan cek `LocationGuard` real-time & mode `LATE ENTRY`).
+- **Komponen Keamanan, Filter & Layar Fitur** (`com.example.ui.components` & `com.example.ui.screens`):
+  - `GetStartedScreen` & `OnboardingModels`: Wizard 3-Tier portal progresif (`STARTER_GAS`, `GROWTH_CLOUDFLARE`, `ENTERPRISE_FIREBASE`) + isolasi konfigurasi Cloud per portal.
   - `CameraXCaptureDialog`: Dialog kamera CameraX `1.5.0` terintegrasi `LocationGuard`. Memblokir tombol shutter jika GPS mati atau terdeteksi *Mock Location*.
+  - `SleekPickerComponents` & `ActivityFilterSheet`: `SleekDropdownField`, `SleekSearchFilterBar`, `ActivityFilterBottomSheet`, dan `ActivityDateRangePickerDialog` (layout rentang tanggal satu baris tanpa bertumpuk).
   - `IntegrityVerifierScreen`: Layar audit rantai hash (`AppNavTab.INTEGRITY`) yang menjalankan `verifyLedgerChain()` dan menampilkan status **`VERIFIED / AUDITABLE`**, **`TAMPERED`**, atau **`NO LEDGER EVENTS YET`**, lengkap dengan alasan kegagalan per baris.
-  - `UnifiedActivityScreen` / `FeedScreen` / `FindingsScreen` / `EObsScreen`: Menampilkan feed terpadu `e.Obs` + `LSR`, tombol **Refresh** & **Filter** sirkular, *75% infinite scroll*, dan tracker analitik (tanpa tombol hapus).
-  - `FindingDetailScreen` & `EObsDetailDialog`: Detail deviasi *append-only* (`APPEND-ONLY` badge), tombol **Live Camera (Vault)**, penugasan PIC + SoD, komunikasi langsung, dan kartu **`CRYPTOGRAPHIC AUDIT PROOF`** (`photoSha256`, `recordHash`, `prevHash`, `entryFlag`, `capturedAt`, `gpsTime`, `serverReceivedAt`).
+  - `UnifiedActivityScreen` / `EObsScreen` / `FindingsScreen`: Menampilkan feed isu negatif terpadu `e.Obs` + `LSR`, tombol **Refresh** & **Filter** sirkular, kode tipe `UA`/`UC`/`SA`/`SC`/`NM` tanpa kapsul, serta **ikon status di dalam cincin melingkar berwarna severity** di pojok kanan atas kartu.
+  - `FindingDetailScreen` & `EObsDetailDialog`: Detail deviasi *append-only* (`APPEND-ONLY` badge), tombol **Live Camera (Vault)**, penugasan PIC + SoD, normalisasi foto `lh3`, komunikasi langsung, dan kartu **`CRYPTOGRAPHIC AUDIT PROOF`** (`photoSha256`, `recordHash`, `prevHash`, `entryFlag`, `capturedAt`, `gpsTime`, `serverReceivedAt`).
 
 ### 2.2 Security Layer (`com.example.security`)
 - [`LocationGuard.kt`](file:///Users/rullyberiandi/StudioProjects/LSR/app/src/main/java/com/example/security/LocationGuard.kt): Mengambil lokasi akurasi tinggi via `FusedLocationProviderClient` (`PRIORITY_HIGH_ACCURACY`), memeriksa `location.isMock` (Android 12+) / `isFromMockProvider`, dan mengembalikan `LocationCheckResult` (`VerifiedFix`, `MockDetected`, `Unavailable`).

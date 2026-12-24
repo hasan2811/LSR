@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -37,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -44,12 +44,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.data.*
 import com.example.ui.SettingsSection
 import com.example.ui.components.HseBrandBadge
 import com.example.ui.components.PrivacyPolicyDialog
 import com.example.ui.theme.*
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -87,6 +89,7 @@ fun SettingsScreen(
     onToggleHaptic: (Boolean) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onSaveProfile: (company: String, role: String, cert: String) -> Unit,
+    onUpdateProfilePhoto: (CapturedEvidenceResult) -> Unit = {},
     onSaveCloudSettings: (scriptUrl: String, isGasEnabled: Boolean, firebaseUrl: String, isFirebaseEnabled: Boolean, publishGlobal: Boolean) -> Unit,
     isDatabaseAdminUnlocked: Boolean = false,
     onUnlockDatabaseAdmin: (String) -> Boolean = { false },
@@ -107,6 +110,8 @@ fun SettingsScreen(
     ) -> Unit = { _, _, _, _ -> },
     eobsGatewayMode: EObsGatewayMode = EObsGatewayMode.CLOUDFLARE_SAAS,
     onOpenEObsGateway: () -> Unit = {},
+    activeBackendTier: BackendTier = BackendTier.STARTER_GAS,
+    onOpenGetStarted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showLanguageDialog by remember { mutableStateOf(false) }
@@ -140,8 +145,7 @@ fun SettingsScreen(
                 checklistItems = checklistItems,
                 availableCategories = availableCategories,
                 selectedCategories = selectedCategories,
-                isGasEnabled = isGasEnabled,
-                isFirebaseEnabled = isFirebaseEnabled,
+                activeBackendTier = activeBackendTier,
                 notifPicAlerts = notifPicAlerts,
                 notifCriticalAlerts = notifCriticalAlerts,
                 notifDraftReminder = notifDraftReminder,
@@ -163,6 +167,7 @@ fun SettingsScreen(
                     inspectorCert = inspectorCert,
                     currentUser = currentUser,
                     onSaveProfile = onSaveProfile,
+                    onUpdateProfilePhoto = onUpdateProfilePhoto,
                     onOpenAuthDialog = onOpenAuthDialog,
                     onSignOut = onSignOut,
                     onDeleteAccount = onDeleteAccount
@@ -191,6 +196,7 @@ fun SettingsScreen(
                 CloudSettingsContent(
                     language = language,
                     activeProject = activeProject,
+                    activeBackendTier = activeBackendTier,
                     pendingSyncCount = pendingSyncCount,
                     onRetryPendingSync = onRetryPendingSync,
                     isCloudSyncing = isCloudSyncing,
@@ -209,7 +215,8 @@ fun SettingsScreen(
                     onTestFirebase = onTestFirebase,
                     onOpenGasGuide = onOpenGasGuide,
                     eobsGatewayMode = eobsGatewayMode,
-                    onOpenEObsGateway = onOpenEObsGateway
+                    onOpenEObsGateway = onOpenEObsGateway,
+                    onOpenGetStarted = onOpenGetStarted
                 )
             }
 
@@ -248,6 +255,7 @@ fun SettingsScreen(
             ) {
                 AboutSettingsContent(
                     language = language,
+                    activeBackendTier = activeBackendTier,
                     onOpenPrivacyPolicy = { showPrivacyDialog = true }
                 )
             }
@@ -275,51 +283,18 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsSubPageScaffold(
-    title: String,
-    onBack: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") title: String,
+    @Suppress("UNUSED_PARAMETER") onBack: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            content = content
-        )
-    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        content = content
+    )
 }
 
 @Composable
@@ -333,8 +308,7 @@ private fun SettingsHubContent(
     checklistItems: List<LsrItem>,
     availableCategories: List<String>,
     selectedCategories: Set<String>,
-    isGasEnabled: Boolean,
-    isFirebaseEnabled: Boolean,
+    activeBackendTier: BackendTier,
     notifPicAlerts: Boolean,
     notifCriticalAlerts: Boolean,
     notifDraftReminder: Boolean,
@@ -373,9 +347,9 @@ private fun SettingsHubContent(
         // Top Profile & Account Card
         Card(
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkNavySurface),
-            border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.45f)),
-            elevation = CardDefaults.cardElevation(4.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.35f)),
+            elevation = CardDefaults.cardElevation(2.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onNavigate(SettingsSection.PROFILE) }
@@ -387,22 +361,37 @@ private fun SettingsHubContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val normalizedHubPhoto = EObsRepository.normalizeLh3Url(currentUser?.photoUrl.orEmpty())
                 Surface(
                     shape = CircleShape,
-                    color = SafetyBlue,
+                    color = BrandEmerald,
                     modifier = Modifier.size(52.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        val initials = (currentUser?.displayName ?: inspectorName)
-                            .ifBlank { "IN" }
-                            .take(2)
-                            .uppercase()
-                        Text(
-                            text = initials,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
+                        if (normalizedHubPhoto.isNotBlank()) {
+                            val photoModel: Any = if (normalizedHubPhoto.startsWith("/")) {
+                                File(normalizedHubPhoto)
+                            } else {
+                                normalizedHubPhoto
+                            }
+                            AsyncImage(
+                                model = photoModel,
+                                contentDescription = currentUser?.displayName ?: inspectorName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            val initials = (currentUser?.displayName ?: inspectorName)
+                                .ifBlank { "IN" }
+                                .take(2)
+                                .uppercase()
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -414,14 +403,14 @@ private fun SettingsHubContent(
                         text = currentUser?.displayName?.ifBlank { inspectorName.ifBlank { "Inspector HSE" } } ?: "Inspector HSE",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${inspectorRole.ifBlank { "HSE Inspector" }} • ${companyName.ifBlank { "Operations" }}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFCBD5E1),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -448,7 +437,7 @@ private fun SettingsHubContent(
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.7f)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -465,17 +454,21 @@ private fun SettingsHubContent(
                 onClick = { onNavigate(SettingsSection.MODULES) }
             )
             SettingsDivider()
-            val cloudBadge = when {
-                isFirebaseEnabled && isGasEnabled -> "Firebase + GAS"
-                isFirebaseEnabled -> "Firebase"
-                isGasEnabled -> "GAS"
-                else -> if (isId) "Lokal" else "Local"
+            val cloudBadge = when (activeBackendTier) {
+                BackendTier.STARTER_GAS -> "GAS"
+                BackendTier.GROWTH_CLOUDFLARE -> "Cloudflare"
+                BackendTier.ENTERPRISE_FIREBASE -> "Firebase"
+            }
+            val cloudSubtitle = activeProject?.name?.takeIf { it.isNotBlank() } ?: when (activeBackendTier) {
+                BackendTier.STARTER_GAS -> AppStrings.get("settings_cloud_gas_only", language)
+                BackendTier.GROWTH_CLOUDFLARE -> AppStrings.get("settings_cloud_cf_only", language)
+                BackendTier.ENTERPRISE_FIREBASE -> AppStrings.get("settings_cloud_fb_only", language)
             }
             SettingsMenuItem(
                 icon = Icons.Outlined.CloudSync,
                 iconTint = SafetyBlue,
                 title = AppStrings.get("settings_cloud_title", language),
-                subtitle = activeProject?.name ?: (if (isId) "Atur workspace, Firebase & Google Sheets" else "Configure workspace, Firebase & Google Sheets"),
+                subtitle = cloudSubtitle,
                 badgeText = cloudBadge,
                 onClick = { onNavigate(SettingsSection.CLOUD) }
             )
@@ -568,7 +561,7 @@ private fun SettingsHubContent(
                 icon = Icons.Outlined.Info,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                 title = AppStrings.get("settings_about_title", language),
-                subtitle = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • lowerzakum-482af",
+                subtitle = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
                 onClick = { onNavigate(SettingsSection.ABOUT) }
             )
         }
@@ -907,6 +900,7 @@ private fun ModulesSettingsContent(
 private fun CloudSettingsContent(
     language: AppLanguage,
     activeProject: FirestoreProject?,
+    activeBackendTier: BackendTier,
     pendingSyncCount: Int,
     onRetryPendingSync: () -> Unit,
     isCloudSyncing: Boolean = false,
@@ -925,7 +919,8 @@ private fun CloudSettingsContent(
     onTestFirebase: () -> Unit,
     onOpenGasGuide: () -> Unit,
     eobsGatewayMode: EObsGatewayMode = EObsGatewayMode.CLOUDFLARE_SAAS,
-    onOpenEObsGateway: () -> Unit = {}
+    onOpenEObsGateway: () -> Unit = {},
+    onOpenGetStarted: () -> Unit = {}
 ) {
     val isId = language == AppLanguage.ID
     var inputScriptUrl by remember(scriptUrl) { mutableStateOf(scriptUrl) }
@@ -988,360 +983,16 @@ private fun CloudSettingsContent(
         }
     }
 
-    // Workspace Project Card
+    // Active Portal Tier & Switch Path Card
+    val tierTitle = when (activeBackendTier) {
+        BackendTier.STARTER_GAS -> AppStrings.get("gs_tier_starter_short", language)
+        BackendTier.GROWTH_CLOUDFLARE -> AppStrings.get("gs_tier_growth_short", language)
+        BackendTier.ENTERPRISE_FIREBASE -> AppStrings.get("gs_tier_enterprise_short", language)
+    }
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = DarkNavySurface),
         border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(Icons.Default.FolderSpecial, contentDescription = null, tint = SafetyBlue)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isId) "Workspace Proyek Firestore" else "Firestore Project Workspace",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8)
-                    )
-                    Text(
-                        text = activeProject?.name ?: (if (isId) "Belum Dipilih" else "None Selected"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenProjectDialog,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = SafetyBlue.copy(alpha = 0.25f),
-                        contentColor = Color.White
-                    )
-                ) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isId) "Ganti Proyek" else "Switch Project", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    onClick = onRefreshCloud,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isId) "Sinkronkan" else "Sync Now", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-    }
-
-    // Google Apps Script Card (Admin Lock Protected)
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            1.dp,
-            if (isDatabaseAdminUnlocked) SafetyTeal.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = AppStrings.get("gas_section_title", language),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = AppStrings.get("gas_section_desc", language),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = inputGasEnabled,
-                    enabled = isDatabaseAdminUnlocked,
-                    onCheckedChange = { inputGasEnabled = it }
-                )
-            }
-
-            // Admin Lock Status / Unlock Bar
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = (if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold).copy(alpha = 0.1f),
-                border = BorderStroke(
-                    1.dp,
-                    (if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold).copy(alpha = 0.35f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = if (isDatabaseAdminUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (isDatabaseAdminUnlocked)
-                                    (if (isId) "Mode Admin Terbuka (dapat edit URL)" else "Admin Unlocked (URL editable)")
-                                else
-                                    (if (isId) "URL database dikunci (khusus Admin)" else "Database URL locked (Admin only)"),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        if (isDatabaseAdminUnlocked) {
-                            TextButton(
-                                onClick = {
-                                    onLockDatabaseAdmin()
-                                    showUnlockBox = false
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(if (isId) "Kunci" else "Lock", fontSize = 11.sp)
-                            }
-                        } else {
-                            TextButton(
-                                onClick = { showUnlockBox = !showUnlockBox },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(if (isId) "Buka Kunci" else "Unlock", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    if (showUnlockBox && !isDatabaseAdminUnlocked) {
-                        OutlinedTextField(
-                            value = adminPassInput,
-                            onValueChange = {
-                                adminPassInput = it
-                                adminUnlockError = null
-                            },
-                            label = { Text(if (isId) "Kata Sandi Admin" else "Admin Password") },
-                            trailingIcon = {
-                                IconButton(onClick = { adminPassVisible = !adminPassVisible }) {
-                                    Icon(
-                                        imageVector = if (adminPassVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = null
-                                    )
-                                }
-                            },
-                            visualTransformation = if (adminPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            singleLine = true,
-                            isError = adminUnlockError != null,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (!adminUnlockError.isNullOrBlank()) {
-                            Text(adminUnlockError!!, fontSize = 11.sp, color = DangerRed)
-                        }
-                        Button(
-                            onClick = {
-                                if (onUnlockDatabaseAdmin(adminPassInput)) {
-                                    adminPassInput = ""
-                                    showUnlockBox = false
-                                    adminUnlockError = null
-                                } else {
-                                    adminUnlockError = if (isId) "Kata sandi Admin salah." else "Incorrect Admin password."
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (isId) "Verifikasi & Buka Kunci" else "Verify & Unlock", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            if (inputGasEnabled) {
-                OutlinedTextField(
-                    value = inputScriptUrl,
-                    onValueChange = { inputScriptUrl = it },
-                    enabled = isDatabaseAdminUnlocked,
-                    label = { Text(AppStrings.get("gas_url_label", language)) },
-                    placeholder = { Text("https://script.google.com/macros/s/.../exec") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (isDatabaseAdminUnlocked) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { publishGlobal = !publishGlobal },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Checkbox(checked = publishGlobal, onCheckedChange = { publishGlobal = it })
-                        Text(
-                            text = if (isId) "Terapkan ke Config Global Firestore (semua perangkat)" else "Publish to Global Firestore Config (all devices)",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onTestGas,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(AppStrings.get("test_connection", language), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = onOpenGasGuide,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(AppStrings.get("gas_guide_btn", language), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                }
-                FilledTonalButton(
-                    onClick = {
-                        if (isDatabaseAdminUnlocked) {
-                            onSaveCloudSettings(inputScriptUrl, inputGasEnabled, inputFirebaseUrl, inputFirebaseEnabled, publishGlobal)
-                        }
-                        onRetryPendingSync()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = SafetyBlue.copy(alpha = 0.12f),
-                        contentColor = SafetyBlue
-                    )
-                ) {
-                    Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(AppStrings.get("sync_pull_gas_btn", language), fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    // Firebase Realtime DB & Firestore Card
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = AppStrings.get("firebase_section_title", language),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = AppStrings.get("firebase_section_desc", language),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(checked = inputFirebaseEnabled, onCheckedChange = { inputFirebaseEnabled = it })
-            }
-
-            if (inputFirebaseEnabled) {
-                OutlinedTextField(
-                    value = inputFirebaseUrl,
-                    onValueChange = { inputFirebaseUrl = it },
-                    label = { Text(AppStrings.get("firebase_url_label", language)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SafetyBlue.copy(alpha = 0.08f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = SafetyBlue, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "Firebase Console: lowerzakum-482af",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SafetyBlue,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onTestFirebase,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("${AppStrings.get("test_connection", language)} Firebase")
-                }
-            }
-        }
-    }
-
-    // e.Obs Dual-Gateway Shortcut Card
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1352,56 +1003,438 @@ private fun CloudSettingsContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Default.Visibility, contentDescription = null, tint = BrandEmerald)
+                Icon(Icons.Default.Dns, contentDescription = null, tint = SafetyTeal)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = AppStrings.get("eobs_gateway_title", language),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        text = activeProject?.name?.takeIf { it.isNotBlank() }
+                            ?: (if (isId) "Workspace Aktif" else "Active Workspace"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
                     Text(
-                        text = if (eobsGatewayMode == EObsGatewayMode.CLOUDFLARE_SAAS)
-                            AppStrings.get("eobs_gateway_cf", language)
-                        else
-                            AppStrings.get("eobs_gateway_gas", language),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BrandEmerald,
-                        fontWeight = FontWeight.SemiBold
+                        text = tierTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SafetyTeal,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
-            FilledTonalButton(
-                onClick = onOpenEObsGateway,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = BrandEmerald.copy(alpha = 0.14f),
-                    contentColor = BrandEmerald
-                ),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = AppStrings.get("gs_switch_tier_desc", language),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFCBD5E1),
+                lineHeight = 16.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isId) "Buka & Ubah Gateway e.Obs" else "Open & Switch e.Obs Gateway",
-                    fontWeight = FontWeight.Bold
-                )
+                FilledTonalButton(
+                    onClick = onOpenGetStarted,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = SafetyBlue.copy(alpha = 0.25f),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(AppStrings.get("gs_switch_tier_title", language), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (activeBackendTier == BackendTier.ENTERPRISE_FIREBASE) {
+                    OutlinedButton(
+                        onClick = onOpenProjectDialog,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isId) "Ganti Proyek" else "Switch Project", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onRefreshCloud,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isId) "Sinkronkan" else "Sync Now", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
             }
         }
     }
 
-    Button(
-        onClick = {
-            onSaveCloudSettings(inputScriptUrl, inputGasEnabled, inputFirebaseUrl, inputFirebaseEnabled, publishGlobal)
-        },
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-    ) {
-        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(AppStrings.get("save_cloud_btn", language), fontWeight = FontWeight.Bold)
+    // Strict 1-Door Isolation: Only render controls for activeBackendTier
+    when (activeBackendTier) {
+        BackendTier.STARTER_GAS -> {
+            // Google Apps Script Card (Admin Lock Protected)
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (isDatabaseAdminUnlocked) SafetyTeal.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.get("gas_section_title", language),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = AppStrings.get("gas_section_desc", language),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = inputGasEnabled,
+                            enabled = isDatabaseAdminUnlocked,
+                            onCheckedChange = { inputGasEnabled = it }
+                        )
+                    }
+
+                    // Admin Lock Status / Unlock Bar
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = (if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold).copy(alpha = 0.1f),
+                        border = BorderStroke(
+                            1.dp,
+                            (if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold).copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDatabaseAdminUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = if (isDatabaseAdminUnlocked) SafetyTeal else AmberGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (isDatabaseAdminUnlocked)
+                                            (if (isId) "Mode Admin Terbuka (dapat edit URL)" else "Admin Unlocked (URL editable)")
+                                        else
+                                            (if (isId) "URL database dikunci (khusus Admin)" else "Database URL locked (Admin only)"),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (isDatabaseAdminUnlocked) {
+                                    TextButton(
+                                        onClick = {
+                                            onLockDatabaseAdmin()
+                                            showUnlockBox = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(if (isId) "Kunci" else "Lock", fontSize = 11.sp)
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { showUnlockBox = !showUnlockBox },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(if (isId) "Buka Kunci" else "Unlock", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            if (showUnlockBox && !isDatabaseAdminUnlocked) {
+                                OutlinedTextField(
+                                    value = adminPassInput,
+                                    onValueChange = {
+                                        adminPassInput = it
+                                        adminUnlockError = null
+                                    },
+                                    label = { Text(if (isId) "Kata Sandi Admin" else "Admin Password") },
+                                    trailingIcon = {
+                                        IconButton(onClick = { adminPassVisible = !adminPassVisible }) {
+                                            Icon(
+                                                imageVector = if (adminPassVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = null
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (adminPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    isError = adminUnlockError != null,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (!adminUnlockError.isNullOrBlank()) {
+                                    Text(adminUnlockError!!, fontSize = 11.sp, color = DangerRed)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (onUnlockDatabaseAdmin(adminPassInput)) {
+                                            adminPassInput = ""
+                                            showUnlockBox = false
+                                            adminUnlockError = null
+                                        } else {
+                                            adminUnlockError = if (isId) "Kata sandi Admin salah." else "Incorrect Admin password."
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(if (isId) "Verifikasi & Buka Kunci" else "Verify & Unlock", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (inputGasEnabled) {
+                        OutlinedTextField(
+                            value = inputScriptUrl,
+                            onValueChange = { inputScriptUrl = it },
+                            enabled = isDatabaseAdminUnlocked,
+                            label = { Text(AppStrings.get("gas_url_label", language)) },
+                            placeholder = { Text("https://script.google.com/macros/s/.../exec") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onTestGas,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(AppStrings.get("test_connection", language), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenGasGuide,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(AppStrings.get("gas_guide_btn", language), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                if (isDatabaseAdminUnlocked) {
+                                    onSaveCloudSettings(inputScriptUrl, inputGasEnabled, "", false, false)
+                                }
+                                onRetryPendingSync()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = SafetyBlue.copy(alpha = 0.12f),
+                                contentColor = SafetyBlue
+                            )
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(AppStrings.get("sync_pull_gas_btn", language), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onSaveCloudSettings(inputScriptUrl, inputGasEnabled, "", false, false)
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.get("save_cloud_btn", language), fontWeight = FontWeight.Bold)
+            }
+        }
+
+        BackendTier.GROWTH_CLOUDFLARE -> {
+            // Cloudflare Gateway Card (Strictly isolated from GAS & Firebase)
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = BrandEmerald)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.get("settings_cloud_cf_only", language),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (eobsGatewayMode == EObsGatewayMode.CLOUDFLARE_SAAS)
+                                    AppStrings.get("eobs_gateway_cf", language)
+                                else
+                                    AppStrings.get("eobs_gateway_gas", language),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BrandEmerald,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenEObsGateway,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = BrandEmerald.copy(alpha = 0.14f),
+                            contentColor = BrandEmerald
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isId) "Atur URL & Tenant Cloudflare" else "Configure Cloudflare URL & Tenant",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        BackendTier.ENTERPRISE_FIREBASE -> {
+            // Firebase Realtime DB & Firestore Card (Strictly isolated from GAS & Cloudflare)
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = AppStrings.get("firebase_section_title", language),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = AppStrings.get("firebase_section_desc", language),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = inputFirebaseEnabled, onCheckedChange = { inputFirebaseEnabled = it })
+                    }
+
+                    if (inputFirebaseEnabled) {
+                        OutlinedTextField(
+                            value = inputFirebaseUrl,
+                            onValueChange = { inputFirebaseUrl = it },
+                            label = { Text(AppStrings.get("firebase_url_label", language)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { publishGlobal = !publishGlobal },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(checked = publishGlobal, onCheckedChange = { publishGlobal = it })
+                            Text(
+                                text = if (isId) "Sinkronkan ke Workspace Cloud Firestore" else "Sync to Cloud Firestore Workspace",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onTestFirebase,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("${AppStrings.get("test_connection", language)} Firebase")
+                        }
+                        FilledTonalButton(
+                            onClick = onRefreshCloud,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isId) "Sinkronkan Data Firestore" else "Sync Firestore Data")
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onSaveCloudSettings("", false, inputFirebaseUrl, inputFirebaseEnabled, publishGlobal)
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SafetyBlue),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.get("save_cloud_btn", language), fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 
@@ -1689,9 +1722,20 @@ private fun SupportSettingsContent(
 @Composable
 private fun AboutSettingsContent(
     language: AppLanguage,
+    activeBackendTier: BackendTier,
     onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val isId = language == AppLanguage.ID
+    val serverTierName = when (activeBackendTier) {
+        BackendTier.STARTER_GAS -> "Google Apps Script (≤ 50 User)"
+        BackendTier.GROWTH_CLOUDFLARE -> "Cloudflare Gateway (> 50 User)"
+        BackendTier.ENTERPRISE_FIREBASE -> "Firebase Enterprise"
+    }
+    val storageArchName = when (activeBackendTier) {
+        BackendTier.STARTER_GAS -> "Offline-First Room + Google Sheets"
+        BackendTier.GROWTH_CLOUDFLARE -> "Offline-First Room + Cloudflare"
+        BackendTier.ENTERPRISE_FIREBASE -> "Offline-First Room + Cloud Firestore"
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -1731,7 +1775,7 @@ private fun AboutSettingsContent(
         SettingsDivider()
         AboutDetailRow(label = "Application ID", value = BuildConfig.APPLICATION_ID)
         SettingsDivider()
-        AboutDetailRow(label = "Firebase Project", value = "lowerzakum-482af")
+        AboutDetailRow(label = if (isId) "Jalur Server Aktif" else "Active Server Tier", value = serverTierName)
         SettingsDivider()
         AboutDetailRow(
             label = if (isId) "Standar Kepatuhan" else "Compliance Standard",
@@ -1740,7 +1784,7 @@ private fun AboutSettingsContent(
         SettingsDivider()
         AboutDetailRow(
             label = if (isId) "Arsitektur Penyimpanan" else "Storage Architecture",
-            value = "Offline-First Room + Cloud Firestore"
+            value = storageArchName
         )
     }
 
@@ -1761,9 +1805,9 @@ private fun AboutSettingsContent(
             )
             Text(
                 text = if (isId)
-                    "• Pusat Pengaturan terpadu (Profil, Modul, Cloud, Notifikasi, Bantuan & Versi)\n• Integrasi penuh Firebase Auth & Firestore (lowerzakum-482af)\n• Alur Verifikasi & Penilaian PIC Temuan"
+                    "• Activity terpadu untuk seluruh temuan keselamatan (e.Obs & LSR)\n• Pemilihan Portal Start terisolasi (Google Apps Script, Cloudflare, Firebase)\n• Form LSR ringkas 1-halaman, filter rentang tanggal & detail layar penuh"
                 else
-                    "• Centralized Settings Hub (Profile, Modules, Cloud, Alerts, Support & Version)\n• Full Firebase Auth & Firestore integration (lowerzakum-482af)\n• Enterprise PIC Verification & Rating workflow",
+                    "• Unified Activity feed for all safety findings (e.Obs & LSR)\n• Isolated Portal Start backend paths (Google Apps Script, Cloudflare, Firebase)\n• Streamlined 1-page LSR form, date range filters & full-screen detail view",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

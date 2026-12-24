@@ -42,11 +42,11 @@ class SyncWorker(
         val isGasEnabled = prefs.getBoolean("is_gas_sync_enabled", false)
         val scriptUrl = prefs.getString("script_url", "")?.trim().orEmpty()
         val isFirebaseEnabled = prefs.getBoolean("is_firebase_sync_enabled", false)
-        val firebaseUrl = prefs.getString("firebase_url", "https://lowerzakum-482af-default-rtdb.firebaseio.com") ?: ""
+        val firebaseUrl = prefs.getString("firebase_url", "") ?: ""
         val activeProjId = fsPrefs.getString("active_project_id", "default_proj")?.ifBlank { "default_proj" } ?: "default_proj"
 
-        val db = FirebaseFirestore.getInstance()
-        val currentUser = FirebaseAuth.getInstance().currentUser
+        val db by lazy { FirebaseFirestore.getInstance() }
+        val currentUser by lazy { FirebaseAuth.getInstance().currentUser }
         var anyTransientFailure = false
 
         // 1. Flush unsynced Inspection Records
@@ -156,6 +156,18 @@ class SyncWorker(
                                 put("correctiveAction", f.correctiveAction)
                                 put("status", f.status)
                                 put("rating", f.satisfactionRating)
+                                put("photoSha256", f.photoSha256)
+                                if (f.evidencePhotoUrl.isNotBlank()) {
+                                    put("evidencePhotoUrl", EObsRepository.normalizeLh3Url(f.evidencePhotoUrl))
+                                } else if (f.evidencePhotoUri.isNotBlank()) {
+                                    runCatching {
+                                        val file = File(f.evidencePhotoUri.removePrefix("file://").trim())
+                                        if (file.exists()) {
+                                            put("image", Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+                                            put("mimeType", "image/jpeg")
+                                        }
+                                    }
+                                }
                             })
                         }
                     }
@@ -267,30 +279,28 @@ class SyncWorker(
                     }
                     val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl, payload.toString())
                     okHttpClient.newCall(req).execute().use { resp ->
-                        val raw = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) {
-                            var serverTs = System.currentTimeMillis()
-                            if (raw.trimStart().startsWith("{")) {
-                                val json = JSONObject(raw)
-                                serverTs = json.optLong("serverTime", serverTs).takeIf { it > 0L } ?: serverTs
-                                val uploadedUrl = json.optString("photoUrl", "").trim()
-                                val normalizedUrl = EObsRepository.extractDriveFileId(uploadedUrl)?.let {
-                                    "https://lh3.googleusercontent.com/d/$it"
-                                } ?: uploadedUrl
-                                if (normalizedUrl.isNotBlank()) {
-                                    photoUrl = normalizedUrl
-                                    dao.updateFindingEvidencePhoto(
-                                        id = finding.id,
-                                        localUri = finding.evidencePhotoUri,
-                                        remoteUrl = normalizedUrl,
-                                        photoSha256 = finding.photoSha256
-                                    )
+                            val raw = resp.body?.string().orEmpty()
+                            if (resp.isSuccessful) {
+                                var serverTs = System.currentTimeMillis()
+                                if (raw.trimStart().startsWith("{")) {
+                                    val json = JSONObject(raw)
+                                    serverTs = json.optLong("serverTime", serverTs).takeIf { it > 0L } ?: serverTs
+                                    val uploadedUrl = json.optString("photoUrl", "").trim()
+                                    val normalizedUrl = EObsRepository.normalizeLh3Url(uploadedUrl)
+                                    if (normalizedUrl.isNotBlank()) {
+                                        photoUrl = normalizedUrl
+                                        dao.updateFindingEvidencePhoto(
+                                            id = finding.id,
+                                            localUri = finding.evidencePhotoUri,
+                                            remoteUrl = normalizedUrl,
+                                            photoSha256 = finding.photoSha256
+                                        )
+                                    }
+                                }
+                                if (!isFirebaseEnabled) {
+                                    dao.markFindingSynced(finding.id, serverTs)
                                 }
                             }
-                            if (!isFirebaseEnabled) {
-                                dao.markFindingSynced(finding.id, serverTs)
-                            }
-                        }
                     }
                 } catch (e: Exception) {
                     Log.w("SyncWorker", "GAS finding sync failed for #${finding.id}: ${e.message}")

@@ -76,9 +76,25 @@ class FirestoreManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("lsr_firestore_prefs", Context.MODE_PRIVATE)
 
     init {
-        // Load fallback/initial data from cache
+        // Load cached metadata only; realtime listeners are activated strictly when ENTERPRISE_FIREBASE tier is active.
         loadCachedData()
-        startRealtimeListeners()
+    }
+
+    fun stopRealtimeListeners() {
+        usersListener?.remove()
+        usersListener = null
+        projectsListener?.remove()
+        projectsListener = null
+        findingsListener?.remove()
+        findingsListener = null
+        notificationsListener?.remove()
+        notificationsListener = null
+        configListener?.remove()
+        configListener = null
+        _users.value = emptyList()
+        _projects.value = emptyList()
+        _remoteFindings.value = emptyList()
+        _remoteNotifications.value = emptyList()
     }
 
     private fun loadCachedData() {
@@ -119,6 +135,8 @@ class FirestoreManager(private val context: Context) {
                                 val company = doc.getString("company") ?: "Unassigned"
                                 val position = doc.getString("position") ?: "Not Set"
                                 val photoURL = doc.getString("photoURL")
+                                    ?.let { EObsRepository.normalizeLh3Url(it) }
+                                    ?.takeIf { it.isNotBlank() }
                                 val aiEnabled = doc.getBoolean("aiEnabled") ?: false
 
                                 @Suppress("UNCHECKED_CAST")
@@ -307,25 +325,17 @@ class FirestoreManager(private val context: Context) {
                 }
 
                 val defaultProject = FirestoreProject(
-                    id = "lower-zakum-operations",
-                    name = "Lower Zakum Offshore Operations",
-                    code = "LZ-HSE",
+                    id = "hsse-workspace-default",
+                    name = "HSSE Project Workspace",
+                    code = "HSSE-01",
                     createdAt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(java.util.Date()),
                     ownerUid = creatorUid,
                     isOpen = true,
                     memberUids = if (creatorUid.isNotBlank()) listOf(creatorUid) else emptyList(),
                     customCompanies = listOf(
-                        creatorCompany.ifBlank { "Lower Zakum Operations" },
-                        "HSSE Tech Operations"
+                        creatorCompany.ifBlank { "HSSE Tech Operations" }
                     ),
-                    customLocations = listOf(
-                        "Wellhead Platform (WHP-01)",
-                        "Central Complex (CC)",
-                        "Gas Treatment Plant (GTP)",
-                        "Drilling Rig Deck",
-                        "Living Quarters (LQ)",
-                        "Flare Platform & Bridge"
-                    ),
+                    customLocations = ProjectSetupConfig.DEFAULT_SUGGESTED_LOCATIONS,
                     customObservationCategories = listOf(
                         "Unsafe Action",
                         "Unsafe Condition",
@@ -701,7 +711,8 @@ class FirestoreManager(private val context: Context) {
         email: String,
         company: String,
         position: String,
-        assignedProjectId: String? = null
+        assignedProjectId: String? = null,
+        photoURL: String? = null
     ): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
@@ -715,6 +726,10 @@ class FirestoreManager(private val context: Context) {
                     currentProjectIds + assignedProjectId
                 } else currentProjectIds
 
+                val normalizedPhoto = photoURL?.let { EObsRepository.normalizeLh3Url(it) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: existingDoc.getString("photoURL")?.let { EObsRepository.normalizeLh3Url(it) }?.takeIf { it.isNotBlank() }
+
                 val userMap = hashMapOf<String, Any>(
                     "uid" to uid,
                     "displayName" to displayName,
@@ -724,6 +739,9 @@ class FirestoreManager(private val context: Context) {
                     "aiEnabled" to (existingDoc.getBoolean("aiEnabled") ?: false),
                     "projectIds" to updatedProjectIds
                 )
+                if (!normalizedPhoto.isNullOrBlank()) {
+                    userMap["photoURL"] = normalizedPhoto
+                }
 
                 firestore.collection("users").document(uid).set(userMap, SetOptions.merge()).await()
                 Log.d(tag, "Successfully synced user $uid to Firestore")
@@ -828,9 +846,12 @@ class FirestoreManager(private val context: Context) {
                         val email = doc.getString("email") ?: ""
                         val company = doc.getString("company") ?: "Unassigned"
                         val position = doc.getString("position") ?: "Not Set"
+                        val photoURL = doc.getString("photoURL")
+                            ?.let { EObsRepository.normalizeLh3Url(it) }
+                            ?.takeIf { it.isNotBlank() }
                         @Suppress("UNCHECKED_CAST")
                         val pIds = (doc.get("projectIds") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                        FirestoreUser(uid, displayName, clean, email, company, position, null, false, pIds)
+                        FirestoreUser(uid, displayName, clean, email, company, position, photoURL, false, pIds)
                     }
                 } else {
                     filtered
@@ -1015,7 +1036,7 @@ class FirestoreManager(private val context: Context) {
     suspend fun pushCrossUserNotification(notification: FirestoreNotification): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
-                val projId = notification.projectId.ifBlank { _activeProject.value?.id ?: "lower-zakum-operations" }
+                val projId = notification.projectId.ifBlank { _activeProject.value?.id ?: "default_proj" }
                 val notifId = notification.id.ifBlank { "notif_${System.currentTimeMillis()}_${(100..999).random()}" }
                 val finalDoc = notification.copy(
                     id = notifId,
@@ -1037,7 +1058,7 @@ class FirestoreManager(private val context: Context) {
     }
 
     fun observeFindingActionLogs(projectId: String, findingDocId: String): Flow<List<FirestoreActionLog>> = callbackFlow {
-        val projId = projectId.ifBlank { _activeProject.value?.id ?: "lower-zakum-operations" }
+        val projId = projectId.ifBlank { _activeProject.value?.id ?: "default_proj" }
         if (findingDocId.isBlank()) {
             trySend(emptyList())
             close()
@@ -1084,7 +1105,7 @@ class FirestoreManager(private val context: Context) {
         event: AuditLedgerEvent
     ): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            val projId = projectId.ifBlank { _activeProject.value?.id ?: "lower-zakum-operations" }
+            val projId = projectId.ifBlank { _activeProject.value?.id ?: "default_proj" }
             val docId = "seq_${event.sequenceIndex}_${event.recordHash.take(12)}"
             val now = System.currentTimeMillis()
             val doc = hashMapOf<String, Any>(

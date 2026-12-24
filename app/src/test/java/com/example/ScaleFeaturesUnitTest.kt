@@ -142,6 +142,40 @@ class ScaleFeaturesUnitTest {
                 finding = finding
             )
         )
+        // Another Lead HSE Inspector who did NOT create this finding cannot close it
+        assertFalse(
+            com.example.ui.LsrViewModel.canManageOrVerifyFinding(
+                userEmail = "another.lead@nusantara-epc.co.id",
+                userRole = "Lead HSE Inspector",
+                finding = finding,
+                userName = "Siti Aminah"
+            )
+        )
+
+        // Take Action: ONLY assigned PIC can submit when status is OPEN
+        val openFinding = finding.copy(status = "OPEN")
+        assertTrue(
+            com.example.ui.LsrViewModel.canSubmitFindingAction(
+                userEmail = "ahmad@contractor.co.id",
+                userName = "Ahmad",
+                finding = openFinding
+            )
+        )
+        assertFalse(
+            com.example.ui.LsrViewModel.canSubmitFindingAction(
+                userEmail = "budi@nusantara-epc.co.id",
+                userName = "Budi",
+                finding = openFinding
+            )
+        )
+        // Once submitted (In Progress / ACTION_SUBMITTED), PIC cannot submit again
+        assertFalse(
+            com.example.ui.LsrViewModel.canSubmitFindingAction(
+                userEmail = "ahmad@contractor.co.id",
+                userName = "Ahmad",
+                finding = finding
+            )
+        )
     }
 
     @Test
@@ -527,10 +561,17 @@ class ScaleFeaturesUnitTest {
         assertTrue(cfConfig.isConfiguredForLogin())
         assertEquals("cf:zakum", cfConfig.tenantKey())
         assertEquals(
-            "https://app.hsse.tech/api/img?id=1AbCdEfGhIjKlMnOpQrStUv",
+            "https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUv",
             com.example.data.EObsRepository.resolveImageUrl(
                 cfConfig,
                 "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view"
+            )
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUv",
+            com.example.data.EObsRepository.resolveImageUrl(
+                cfConfig,
+                "/api/img?id=1AbCdEfGhIjKlMnOpQrStUv"
             )
         )
 
@@ -1042,5 +1083,149 @@ class ScaleFeaturesUnitTest {
 
         val positiveClosed = closedObs.copy(typeOfFinding = "Safe Action")
         assertFalse(com.example.data.EObsTrackerStats.canUserReopenEObs(positiveClosed, "Rully Beriandi"))
+    }
+
+    @Test
+    fun activityFilterCriteria_supportsCustomDateRangeAndLocationCompany() {
+        val criteria = ActivityFilterCriteria(
+            dateRange = DateRangeFilter.CUSTOM,
+            company = "PT Safety",
+            location = "Rig Bravo",
+            customStartDateMs = 1_000_000L,
+            customEndDateMs = 2_000_000L
+        )
+        assertEquals(3, criteria.activeCount)
+        assertTrue(
+            criteria.matches(
+                timestamp = 1_500_000L,
+                users = listOf("Ahmad"),
+                lsrTypes = "Working at Height",
+                itemCompany = "PT Safety",
+                itemLocation = "Rig Bravo"
+            )
+        )
+        assertFalse(
+            criteria.matches(
+                timestamp = 2_500_000L,
+                users = listOf("Ahmad"),
+                lsrTypes = "Working at Height",
+                itemCompany = "PT Safety",
+                itemLocation = "Rig Bravo"
+            )
+        )
+        assertFalse(
+            criteria.matches(
+                timestamp = 1_500_000L,
+                users = listOf("Ahmad"),
+                lsrTypes = "Working at Height",
+                itemCompany = "PT Other",
+                itemLocation = "Rig Bravo"
+            )
+        )
+    }
+
+    @Test
+    fun appStrings_hasBilingualParityForSimplificationKeys() {
+        val keys = listOf(
+            "gs_switch_tier_title",
+            "gs_switch_tier_desc",
+            "filter_date_custom",
+            "filter_date_pick_range",
+            "choose_form_title",
+            "choose_form_subtitle",
+            "form_eobs_desc",
+            "form_lsr_desc",
+            "lsr_area_label",
+            "lsr_company_label",
+            "lsr_context_required_title",
+            "lsr_context_required_desc",
+            "lsr_pic_dropdown_label",
+            "lsr_pic_dropdown_placeholder",
+            "lsr_category_all",
+            "lsr_submit_summary",
+            "kpi_positive_obs",
+            "sidebar_guide",
+            "settings_cloud_gas_only",
+            "settings_cloud_cf_only",
+            "settings_cloud_fb_only"
+        )
+        keys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID string for $key", key, idVal)
+            assertNotEquals("Missing EN string for $key", key, enVal)
+            assertFalse("ID string for $key must not mention lowerzakum", idVal.contains("lowerzakum", ignoreCase = true))
+            assertFalse("EN string for $key must not mention lowerzakum", enVal.contains("lowerzakum", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun lsrRosterFilter_returnsOnlyUsersMatchingSelectedCompany() {
+        val roster = listOf(
+            com.example.data.TeamRosterMember(
+                name = "Ahmad Fauzi",
+                email = "ahmad@alpha.com",
+                role = "Site Supervisor",
+                department = "PT Alpha"
+            ),
+            com.example.data.TeamRosterMember(
+                name = "Budi Santoso",
+                email = "budi@beta.com",
+                role = "Safety Officer",
+                department = "PT. Beta Marine"
+            ),
+            com.example.data.TeamRosterMember(
+                name = "Siti Aminah",
+                email = "siti@alpha.com",
+                role = "Field PIC",
+                department = "Alpha"
+            )
+        )
+
+        assertTrue(com.example.ui.LsrViewModel.filterRosterByCompany(roster, "").isEmpty())
+
+        val alphaOnly = com.example.ui.LsrViewModel.filterRosterByCompany(roster, "PT Alpha")
+        assertEquals(listOf("Ahmad Fauzi", "Siti Aminah"), alphaOnly.map { it.name })
+
+        val betaOnly = com.example.ui.LsrViewModel.filterRosterByCompany(roster, "Beta Marine")
+        assertEquals(listOf("Budi Santoso"), betaOnly.map { it.name })
+    }
+
+    @Test
+    fun eobsNormalizeLh3Url_convertsDriveAndApiUrlsAndPreservesVaultPaths() {
+        val expected = "https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUv"
+        assertEquals(expected, com.example.data.EObsRepository.normalizeLh3Url("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view"))
+        assertEquals(expected, com.example.data.EObsRepository.normalizeLh3Url("https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUv"))
+        assertEquals(expected, com.example.data.EObsRepository.normalizeLh3Url("/api/img?id=1AbCdEfGhIjKlMnOpQrStUv"))
+        assertEquals(expected, com.example.data.EObsRepository.normalizeLh3Url("1AbCdEfGhIjKlMnOpQrStUv"))
+        assertEquals(expected, com.example.data.EObsRepository.normalizeLh3Url(expected))
+        assertEquals("/data/user/0/com.lowerzakum.lsr/files/evidence_vault/photo.jpg", com.example.data.EObsRepository.normalizeLh3Url("/data/user/0/com.lowerzakum.lsr/files/evidence_vault/photo.jpg"))
+        assertEquals("file:///data/user/0/com.lowerzakum.lsr/files/evidence_vault/photo.jpg", com.example.data.EObsRepository.normalizeLh3Url("file:///data/user/0/com.lowerzakum.lsr/files/evidence_vault/photo.jpg"))
+        assertEquals("", com.example.data.EObsRepository.normalizeLh3Url("   "))
+    }
+
+    @Test
+    fun appStrings_hasBilingualParityForProfilePhotoAndDropdownFilterKeys() {
+        val keys = listOf(
+            "change_photo_btn",
+            "filter_dropdown_all",
+            "photo_optional_badge",
+            "lsr_add_photo_optional",
+            "remove_photo_btn",
+            "logged_in_badge",
+            "not_logged_in_title",
+            "settings_profile_desc",
+            "profile_subtitle"
+        )
+        keys.forEach { key ->
+            val idVal = AppStrings.get(key, AppLanguage.ID)
+            val enVal = AppStrings.get(key, AppLanguage.EN)
+            assertNotEquals("Missing ID string for $key", key, idVal)
+            assertNotEquals("Missing EN string for $key", key, enVal)
+            assertTrue("Empty ID string for $key", idVal.isNotBlank())
+            assertTrue("Empty EN string for $key", enVal.isNotBlank())
+            assertFalse("ID string for $key must not mention Firebase", idVal.contains("Firebase", ignoreCase = true))
+            assertFalse("EN string for $key must not mention Firebase", enVal.contains("Firebase", ignoreCase = true))
+        }
     }
 }

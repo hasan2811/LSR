@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -57,10 +58,13 @@ fun FindingDetailScreen(
     onSendMessage: (String) -> Unit = {},
     onSendReminder: () -> Unit = {},
     canManageFinding: Boolean = true,
+    canTakeAction: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val actionLogs by actionLogsFlow.collectAsState(initial = emptyList())
+
+    BackHandler(onBack = onBack)
 
     var showCameraDialog by remember { mutableStateOf(false) }
 
@@ -105,10 +109,13 @@ fun FindingDetailScreen(
 
     val statusLabel = when (statusNormalized) {
         "CLOSED" -> AppStrings.get("status_closed", language)
-        "ACTION_SUBMITTED", "IN_REVIEW", "IN_PROGRESS" -> AppStrings.get("status_in_review", language)
+        "ACTION_SUBMITTED", "IN_REVIEW", "IN_PROGRESS" -> if (language == AppLanguage.ID) "In Progress (Review)" else "In Progress"
         "REOPENED" -> AppStrings.get("status_reopened", language)
         else -> AppStrings.get("status_open", language)
     }
+    val isWaitingPicAction = statusNormalized in setOf("OPEN", "REOPENED", "")
+    val isReadyForCreatorVerify = statusNormalized in setOf("ACTION_SUBMITTED", "IN_REVIEW", "IN_PROGRESS")
+    val isClosedFinding = statusNormalized == "CLOSED"
 
     Scaffold(
         topBar = {
@@ -116,7 +123,8 @@ fun FindingDetailScreen(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 4.dp,
                 shadowElevation = 4.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.statusBarsPadding()
             ) {
                 Row(
                     modifier = Modifier
@@ -219,9 +227,10 @@ fun FindingDetailScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
                 .background(MaterialTheme.colorScheme.background)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Top Status Hero Banner
@@ -547,7 +556,8 @@ fun FindingDetailScreen(
 
                     OutlinedTextField(
                         value = correctiveActionInput,
-                        onValueChange = { correctiveActionInput = it },
+                        onValueChange = { if (canTakeAction) correctiveActionInput = it },
+                        readOnly = !canTakeAction,
                         label = { Text(AppStrings.get("corrective_action_label", language)) },
                         placeholder = { Text(AppStrings.get("corrective_action_placeholder", language)) },
                         modifier = Modifier
@@ -560,7 +570,8 @@ fun FindingDetailScreen(
 
                     OutlinedTextField(
                         value = evidenceNotesInput,
-                        onValueChange = { evidenceNotesInput = it },
+                        onValueChange = { if (canTakeAction) evidenceNotesInput = it },
+                        readOnly = !canTakeAction,
                         label = { Text(AppStrings.get("action_evidence_label", language)) },
                         placeholder = { Text(AppStrings.get("action_evidence_placeholder", language)) },
                         modifier = Modifier
@@ -622,7 +633,8 @@ fun FindingDetailScreen(
                                 }
                             }
 
-                            val photoSource = finding.evidencePhotoUrl.ifBlank { finding.evidencePhotoUri }
+                            val photoSource = EObsRepository.normalizeLh3Url(finding.evidencePhotoUrl)
+                                .ifBlank { finding.evidencePhotoUri }
                             if (photoSource.isNotBlank()) {
                                 val modelData: Any = if (photoSource.startsWith("http")) photoSource else File(photoSource)
                                 AsyncImage(
@@ -642,44 +654,82 @@ fun FindingDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
-                            FilledTonalButton(
-                                onClick = { showCameraDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = SafetyBlue.copy(alpha = 0.14f),
-                                    contentColor = SafetyBlue
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(AppStrings.get("camera_vault_btn", language), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            if (canTakeAction) {
+                                FilledTonalButton(
+                                    onClick = { showCameraDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = SafetyBlue.copy(alpha = 0.14f),
+                                        contentColor = SafetyBlue
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(AppStrings.get("camera_vault_btn", language), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
                             }
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            onSubmitAction(correctiveActionInput, evidenceNotesInput)
-                        },
-                        enabled = correctiveActionInput.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("btn_submit_pic_action"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
-                    ) {
-                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = AppStrings.get("submit_action_btn", language),
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            color = Color.Black
-                        )
+                    if (canTakeAction) {
+                        Button(
+                            onClick = {
+                                onSubmitAction(correctiveActionInput, evidenceNotesInput)
+                            },
+                            enabled = correctiveActionInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("btn_submit_pic_action"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberGold)
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = AppStrings.get("submit_action_btn", language),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                color = Color.Black
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = AmberGold.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.LockClock, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = when {
+                                        isClosedFinding -> if (language == AppLanguage.ID)
+                                            "Temuan telah ditutup."
+                                        else
+                                            "This finding is closed."
+                                        isReadyForCreatorVerify -> if (language == AppLanguage.ID)
+                                            "Tindak lanjut sudah dikirim (In Progress) — menunggu konfirmasi pembuat."
+                                        else
+                                            "Action submitted (In Progress) — awaiting creator confirmation."
+                                        else -> if (language == AppLanguage.ID)
+                                            "Hanya PIC yang ditugaskan (${finding.assignedPicName.ifBlank { "-" }}) yang dapat melakukan Take Action."
+                                        else
+                                            "Only the assigned PIC (${finding.assignedPicName.ifBlank { "-" }}) can take action."
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -715,7 +765,32 @@ fun FindingDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    if (!canManageFinding) {
+                    if (isWaitingPicAction) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = AmberGold.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.HourglassTop, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = if (language == AppLanguage.ID) {
+                                        "Belum dapat ditutup — menunggu PIC yang ditugaskan (${finding.assignedPicName.ifBlank { "-" }}) mengajukan Take Action hingga berstatus In Progress."
+                                    } else {
+                                        "Cannot close yet — waiting for assigned PIC (${finding.assignedPicName.ifBlank { "-" }}) to submit Take Action (In Progress)."
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    } else if (!canManageFinding) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = AmberGold.copy(alpha = 0.12f),
@@ -730,9 +805,9 @@ fun FindingDetailScreen(
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = if (language == AppLanguage.ID) {
-                                        "Mode Baca-Saja (Segregation of Duties): Penutupan, penolakan, atau penghapusan temuan hanya dapat dilakukan oleh Auditor/Lead K3 yang bukan PIC temuan ini."
+                                        "Mode Baca-Saja: hanya pembuat temuan (${finding.inspectorName.ifBlank { "Creator" }}) yang dapat memberi bintang & menutup atau membuka ulang temuan ini."
                                     } else {
-                                        "Read-Only (Segregation of Duties): Only an authorized HSE Lead/Auditor who is not the assigned PIC can verify, close, reopen, or delete this finding."
+                                        "Read-Only: only the finding creator (${finding.inspectorName.ifBlank { "Creator" }}) can rate, close, or reopen this finding."
                                     },
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurface,

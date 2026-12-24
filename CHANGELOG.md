@@ -4,6 +4,29 @@ Seluruh perubahan penting pada **HSSE.Tech — E.OBS & LSR** (`com.lowerzakum.ls
 
 ---
 
+## [2.5.0] - 2026-12-24 — 3-Tier Portal Onboarding, Unified Issue Feed, Profile Photo, `lh3` Normalization & Clean Card/Filter UX
+
+### Added
+- **3-Tier Progressive Portal & Onboarding Wizard (`OnboardingModels.kt`, `GetStartedScreen.kt`)**:
+  - Jalur masuk progresif tanpa auto-defaulting ke tenant enterprise: **Starter (`STARTER_GAS`)** sebagai default (< 50 user via GAS + Google Sheets tab `user`), **Growth (`GROWTH_CLOUDFLARE`)** (> 50 user via Cloudflare SaaS), dan **Enterprise (`ENTERPRISE_FIREBASE`)** (skala ribuan user via Firebase).
+  - Isolasi portal penuh di `Settings -> Cloud Sync & Gateway`: hanya menampilkan konfigurasi portal aktif.
+- **Foto Profil User & Dukungan `lh3` Penuh (`ProfileScreen.kt`, `HsseSidebarDrawer.kt`, `EvidencePhotoHelper.kt`, `GoogleAppsScriptSnippet.kt`)**:
+  - Kartu Profil User di Sidebar (foto bulat/inisial, nama, role, perusahaan) + tombol **"Ubah Foto"** di `ProfileAccountContent` menggunakan live `CameraXCaptureDialog` dan menghapus kartu gelap `"CONNECTED FIREBASE AUTH"`.
+  - Seluruh URL gambar (`EObsRepository.normalizeLh3Url`) dinormalisasi ke `https://lh3.googleusercontent.com/d/<FILE_ID>` di repositori, `SyncWorker`, Firestore (`photoURL`), `FindingDetailScreen`, dan GAS v4.0 (`Profile_Photos`, kolom `photo_url`, dan `findingPhotos`).
+- **Foto Opsional pada e.Obs & LSR (`EObsScreen.kt`, `LsrInspectionApp.kt`, `LsrViewModel.kt`, `LsrRepository.kt`)**:
+  - Form e.Obs menandai foto `(OPSIONAL)` dengan tombol hapus dan submit tetap aktif tanpa foto wajib; form LSR `SurveyView` memungkinkan lampiran foto CameraX opsional saat jawaban `NO`.
+- **Unit Tests (`ScaleFeaturesUnitTest.kt`)**: Total **46 unit tests** lulus (termasuk normalisasi `lh3`, LSR roster filtering per company, onboarding validation, dan paritas lokalisasi ID/EN).
+
+### Changed
+- **Unified Issues Feed & Clean Card Visuals (`UnifiedActivityScreen.kt`, `EObsScreen.kt`, `FindingsScreen.kt`)**:
+  - Penggabungan isu negatif e.Obs + temuan LSR `NO` ke satu feed terpadu; observasi positif (`SA`/`SC`) dan kepatuhan LSR `YES` dihitung pada KPI Dashboard.
+  - Kode `UA`/`UC`/`SA`/`SC`/`NM` dan `LSR` tampil sebagai teks tebal berwarna tanpa kapsul; status (`Open`/`In Progress`/`Closed`) dan severity (`Minor` kuning, `Major` oranye, `Serious`/`Critical` merah, `Safe` hijau) diringkas menjadi **ikon status di dalam cincin melingkar berwarna** di pojok kanan atas kartu.
+- **Filter Dropdown & Date Range Picker (`ActivityFilterSheet.kt`, `DashboardScreen.kt`, `SleekPickerComponents.kt`)**:
+  - Seluruh panel filter dan pemilih PIC LSR terfilter per perusahaan menggunakan `SleekDropdownField`, serta perbaikan `ActivityDateRangePickerDialog` (`showModeToggle = false` dengan pill rentang tanggal satu baris).
+- **LSR Context Gate & SoD Lifecycle**: Form LSR mewajibkan pemilihan Area/Lokasi & Perusahaan terlebih dahulu; alur SoD disatukan (`Open` hanya `Take Action` oleh Assigned PIC -> `In Progress` hanya `Confirm & Close` / `Reopen` oleh Pembuat).
+
+---
+
 ## [2.4.0] - 2026-12-17 — Arsitektur Anti-Manipulasi 3 Lapis, CameraX Vault, Anti-Fake GPS & SHA-256 Audit Ledger
 
 ### Added

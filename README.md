@@ -20,7 +20,7 @@ Untuk mempermudah pemahaman arsitektur, kepatuhan, dan panduan kontribusi bagi p
 | :--- | :--- |
 | 🧠 [**Project Context & Handover Snapshot**](docs/PROJECT_CONTEXT.md) | **Baca pertama kali** saat lanjut *vibecoding*: ringkasan baseline, fitur aktif, gotchas, & prompt sesi baru. |
 | 📐 [**Architecture & Business Rules**](docs/ARCHITECTURE_AND_RULES.md) | *Single Source of Truth*: Room v8, Anti-Manipulasi 3 Lapis, skema Firestore/GAS v4.0, matriks RBAC + SoD, & roadmap. |
-| 📝 [**Changelog (v2.4.0 / App v1.1)**](CHANGELOG.md) | Riwayat rilis terstruktur, arsitektur anti-manipulasi, RBAC, dan stabilitas sync. |
+| 📝 [**Changelog (v2.5.0 / App v1.1)**](CHANGELOG.md) | Riwayat rilis terstruktur, 3-tier portal, foto profil `lh3`, UI/UX ringkas, dan anti-manipulasi. |
 | 📘 [**Product Requirements Document (PRD)**](docs/PRD.md) | Visi produk, persona pengguna, cakupan 42 audit rules IOGP/OSHA, alur anti-spoofing, dan KPI. |
 | 🏛️ [**System Architecture & Technical Design**](docs/ARCHITECTURE.md) | Arsitektur data MVI/MVVM, Security Layer, Room v8, Dual-Pipe Sync Engine, dan alur kriptografi. |
 | 📊 [**Google Apps Script Blueprint (v4.0)**](docs/APPS_SCRIPT_BLUEPRINT.md) | Blueprint integrasi Sheets dua arah: `Audit_Ledger` append-only, `LockService`, 25s mutation lock, auth tab `user`, & HMAC. |
@@ -44,7 +44,10 @@ Untuk mempermudah pemahaman arsitektur, kepatuhan, dan panduan kontribusi bagi p
 - **Cross-User Push Notifications & Direct Communication**: Sinkronisasi token FCM (`LsrMessagingService`), notifikasi tugas PIC real-time, pesan langsung (`COMMENT`), dan tombol **Kirim Pengingat** (`REMINDER_PING`) langsung dari detail temuan.
 - **Multi-Dimensional Filtering & Sleek Search**: Pencarian cepat (*clipping-free*) dan filter terpadu berdasarkan **Tanggal**, **Pengguna (Inspektur/PIC)**, **Tipe LSR**, **Perusahaan**, dan **Lokasi** pada tab Aktivitas & Temuan.
 - **42 Rules Audit Engine & SLA Tracking**: Penilaian kepatuhan berbasis 7 modul LSR (42 aturan IOGP Report 459 & OSHA) dengan tombol jawaban ergonomis (*56dp*), pelacakan SLA otomatis (24 jam Kritis / 72 jam Tinggi), penugasan PIC, rating auditor (1–5 bintang), serta ekspor laporan **PDF** dan **CSV** (anti-formula injection).
-- **Clean Splash Screen & HSSE.Tech Branding (Version 1.1)**: Animasi SVG bersih helm HSE hijau statis (`#059669`) dengan roda gigi 8-gigi hitam charcoal (`#262626`) berputar mulus 360° tanpa loading bar, footer **© 2025 HSSE.Tech • Version 1.1**, header minimalis, Sidebar Drawer lengkap (`HsseSidebarDrawer`), serta **Bottom Bar 3 Tombol dengan Floating Center `+` CTA** yang otomatis menyesuaikan konteks Form **LSR** atau **e.Obs**.
+- **3-Tier Progressive Portal & Isolasi Workspace (`GetStartedScreen.kt`)**: Pengguna baru masuk lewat jalur paling ringan (**Starter GAS** `< 50` user via tab `user` Google Sheets) sebelum naik ke **Cloudflare SaaS** (`> 50` user) atau **Firebase Enterprise** (skala ribuan user) — tanpa langsung diarahkan ke tenant enterprise sebelum setup, serta panel Cloud Settings yang otomatis menyembunyikan opsi gateway lain.
+- **Unified Issues Feed, Clean Card & Dropdown Filter (`UnifiedActivityScreen.kt`, `ActivityFilterSheet.kt`)**: Seluruh isu negatif (`UA`/`UC`/`NM` + temuan LSR `NO`) menyatu dalam satu feed dengan filter **Dropdown (`SleekDropdownField`)** lengkap (Scope, Status, Custom Date Range, User, LSR Type, Company, Location). Kartu feed tampil bersih dengan kode tipe tanpa kapsul serta **ikon status di dalam cincin melingkar berwarna severity** (*Minor* kuning, *Major* oranye, *Serious* merah, *Safe* hijau).
+- **Foto Profil, Foto Bukti Opsional & Normalisasi `lh3`**: Foto temuan pada form `e.Obs` & `LSR` bersifat **opsional** (namun tetap wajib via live **CameraX Vault** bila dilampirkan), foto profil dapat diubah dari halaman Profil/Sidebar, dan seluruh URL gambar cloud otomatis dinormalisasi ke `https://lh3.googleusercontent.com/d/<FILE_ID>`.
+- **Clean Splash Screen & HSSE.Tech Branding (Version 1.1)**: Animasi SVG bersih helm HSE hijau statis (`#059669`) dengan roda gigi 8-gigi hitam charcoal (`#262626`) berputar mulus 360° tanpa loading bar, footer **© 2025 HSSE.Tech • Version 1.1**, header minimalis (hanya judul halaman aktif + notifikasi + profil), Sidebar Drawer (`HsseSidebarDrawer`) dengan kartu profil user (tanpa tombol logout di sidebar), serta **Bottom Bar 3 Tombol dengan Floating Center `+` CTA** adaptif (**LSR** / **e.Obs**).
 
 ---
 
@@ -133,11 +136,13 @@ LSR/
 │       │       └── ui/             # Layer Presentasi (Compose Screens & Components)
 │       │           ├── LsrInspectionApp.kt      # Shell navigasi, 3-item bottom bar & Survey/Submit
 │       │           ├── LsrViewModel.kt          # State holder MVI/MVVM, Integrity & Dual-Module
-│       │           ├── components/              # CameraXCaptureDialog, HsseSidebarDrawer, FilterSheet, Logo
+│       │           ├── components/              # CameraXCaptureDialog, HsseSidebarDrawer, FilterSheet, SleekPickerComponents, Logo
 │       │           ├── screens/                 # Layar fitur terisolasi
 │       │           │   ├── HsseSplashScreen.kt
+│       │           │   ├── GetStartedScreen.kt  # Wizard 3-Tier (Starter GAS / Cloudflare / Firebase)
 │       │           │   ├── LoginGateScreen.kt
 │       │           │   ├── DashboardScreen.kt
+│       │           │   ├── UnifiedActivityScreen.kt # Feed isu terpadu (e.Obs + LSR)
 │       │           │   ├── EObsScreen.kt
 │       │           │   ├── FeedScreen.kt
 │       │           │   ├── FindingsScreen.kt
@@ -147,7 +152,7 @@ LSR/
 │       │           │   └── ProfileScreen.kt
 │       │           └── theme/                   # Design System M3 (Color, Theme, Type)
 │       └── test/java/com/example/
-│           └── ScaleFeaturesUnitTest.kt         # Unit tests + Robolectric (32 tests total)
+│           └── ScaleFeaturesUnitTest.kt         # Unit tests + Robolectric (46 tests total)
 ├── CHANGELOG.md                    # Riwayat versi & audit keamanan rilis
 ├── Code.gs                         # Script Google Apps Script (sync dengan GoogleAppsScriptSnippet.kt v4.0 sebelum deploy)
 ├── docs/                           # Dokumentasi Arsitektur, Rules, PRD, dan Security

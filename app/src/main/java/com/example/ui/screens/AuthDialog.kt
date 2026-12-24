@@ -33,6 +33,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.AppLanguage
 import com.example.data.AppStrings
+import com.example.data.BackendTier
 import com.example.ui.theme.*
 
 enum class AuthMode {
@@ -49,7 +50,8 @@ fun AuthDialog(
     onLogin: (email: String, pass: String) -> Unit,
     onRegister: (email: String, pass: String, name: String, company: String, role: String, cert: String) -> Unit,
     onResetPassword: (email: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    activeBackendTier: BackendTier = BackendTier.STARTER_GAS
 ) {
     var mode by remember { mutableStateOf(AuthMode.LOGIN) }
 
@@ -135,8 +137,13 @@ fun AuthDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            val tierSubtitle = when (activeBackendTier) {
+                                BackendTier.STARTER_GAS -> "Google Apps Script • IOGP & OSHA"
+                                BackendTier.GROWTH_CLOUDFLARE -> "Cloudflare Gateway • IOGP & OSHA"
+                                BackendTier.ENTERPRISE_FIREBASE -> "Firebase Cloud Auth • IOGP & OSHA"
+                            }
                             Text(
-                                text = "Firebase Cloud Auth • IOGP & OSHA",
+                                text = tierSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SafetyBlue,
                                 fontWeight = FontWeight.SemiBold
@@ -547,7 +554,7 @@ fun AuthDialog(
                     ) {
                         Icon(Icons.Default.Shield, contentDescription = null, tint = SafetyTeal, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Dilindungi oleh Firebase Authentication & enkripsi TLS tingkat enterprise untuk kepatuhan audit K3.",
+                            text = "Dilindungi enkripsi TLS 1.3 & audit trail anti-manipulasi untuk kepatuhan keselamatan K3.",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 14.sp

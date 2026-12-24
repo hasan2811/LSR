@@ -42,7 +42,8 @@ data class EObsUser(
     val name: String,
     val jabatan: String = "",
     val company: String = "",
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    val photoUrl: String = ""
 )
 
 data class EObsMasterSettings(

@@ -44,6 +44,7 @@ var SHEET_AUDIT_LEDGER = "Audit_Ledger";
 var DRIVE_ROOT_FOLDER = "HSSE_Tech_Evidence_Vault";
 var DRIVE_EOBS_FOLDER = "eObs_Photos";
 var DRIVE_LSR_FOLDER = "LSR_Photos";
+var DRIVE_PROFILE_FOLDER = "Profile_Photos";
 
 var AUDIT_LEDGER_HEADERS = [
   "sequence_index",
@@ -157,7 +158,8 @@ var USER_HEADERS = [
   "password",
   "uid",
   "created_at",
-  "updated_at"
+  "updated_at",
+  "photo_url"
 ];
 
 /**
@@ -173,12 +175,14 @@ function setupSheets() {
   getOrCreateSheet(ss, SHEET_FINDINGS, FINDINGS_HEADERS);
   getOrCreateSheet(ss, SHEET_AUDIT_LEDGER, AUDIT_LEDGER_HEADERS);
   var userSheet = getUsersSheet(ss, true);
+  ensureHeadersPresent(userSheet, USER_HEADERS);
   seedStarterUsersIfEmpty(ss, userSheet);
 
   // Pastikan folder Google Drive Evidence Vault juga langsung siap
   try {
     getOrCreateDriveSubfolder(DRIVE_ROOT_FOLDER, DRIVE_EOBS_FOLDER);
     getOrCreateDriveSubfolder(DRIVE_ROOT_FOLDER, DRIVE_LSR_FOLDER);
+    getOrCreateDriveSubfolder(DRIVE_ROOT_FOLDER, DRIVE_PROFILE_FOLDER);
   } catch (driveErr) {
     Logger.log("Drive folder init note: " + driveErr.toString());
   }
@@ -676,9 +680,11 @@ function doPost(e) {
     }
 
     var findingsList = Array.isArray(data.findings) ? data.findings : [];
+    var findingPhotos = {};
     for (var i = 0; i < findingsList.length; i++) {
       var f = findingsList[i];
-      var fPhotoUrl = f.evidencePhotoUrl || "";
+      var fKey = f.findingKey || (timestampMs + "_" + (f.ruleId || "") + "_" + (f.area || area));
+      var fPhotoUrl = normalizeDriveLh3Url(f.evidencePhotoUrl || "");
       if ((f.image || f.photoBase64) && fPhotoUrl === "") {
         fPhotoUrl = saveEvidencePhotoToDrive(
           f.image || f.photoBase64,
@@ -687,9 +693,12 @@ function doPost(e) {
           DRIVE_LSR_FOLDER
         );
       }
+      if (fPhotoUrl !== "") {
+        findingPhotos[fKey] = fPhotoUrl;
+      }
       upsertFindingRow(ss, {
         timestamp: f.timestamp || timestampMs,
-        findingKey: f.findingKey || (timestampMs + "_" + (f.ruleId || "") + "_" + (f.area || area)),
+        findingKey: fKey,
         inspectionId: inspectionId,
         inspectorName: f.inspectorName || inspectorName,
         company: f.company || company,
@@ -716,6 +725,7 @@ function doPost(e) {
       version: "4.0",
       message: "Inspection & Findings saved atomically to Google Sheets",
       inspectionId: inspectionId,
+      findingPhotos: findingPhotos,
       serverTime: new Date().getTime()
     });
   } catch (err) {
@@ -1230,6 +1240,7 @@ function readUsersFromSheet(ss, limit) {
     var company = unsanitizeText(getColValue(row, headerMap, "company", 3)).trim();
     var uid = unsanitizeText(getColValue(row, headerMap, "uid", 5)).trim();
     var updatedAt = String(getColValue(row, headerMap, "updated_at", 7) || "");
+    var photoUrl = normalizeDriveLh3Url(unsanitizeText(getColValue(row, headerMap, "photo_url", 8)).trim());
 
     // Password sengaja TIDAK pernah dikembalikan di doGet demi keamanan
     results.push({
@@ -1238,7 +1249,8 @@ function readUsersFromSheet(ss, limit) {
       role: role || "HSE Officer",
       company: company || "HSSE Operations",
       uid: uid,
-      updatedAt: updatedAt
+      updatedAt: updatedAt,
+      photoUrl: photoUrl
     });
   }
   return results;
@@ -1265,6 +1277,7 @@ function loginEObsInSheet(ss, data) {
     var rowEmail = unsanitizeText(getColValue(row, headerMap, "email", 1)).trim().toLowerCase();
     var rowRole = unsanitizeText(getColValue(row, headerMap, "role", 2)).trim() || "HSE Officer";
     var rowCompany = unsanitizeText(getColValue(row, headerMap, "company", 3)).trim() || "HSSE Tech Operations";
+    var rowPhotoUrl = normalizeDriveLh3Url(unsanitizeText(getColValue(row, headerMap, "photo_url", 8)).trim());
     var storedPassword = getColValue(row, headerMap, "password", 4);
 
     if (rowEmail === usernameInput || rowName.toLowerCase() === usernameInput) {
@@ -1276,6 +1289,7 @@ function loginEObsInSheet(ss, data) {
         name: rowName || rowEmail.split("@")[0],
         jabatan: rowRole,
         company: rowCompany,
+        photoUrl: rowPhotoUrl,
         isAdmin: roleLower.indexOf("admin") !== -1 || roleLower.indexOf("lead") !== -1 || roleLower.indexOf("manager") !== -1
       };
       break;
@@ -1440,7 +1454,8 @@ function loginUserInSheet(ss, data) {
           email: rowEmail,
           role: unsanitizeText(getColValue(row, headerMap, "role", 2)).trim() || "HSE Officer",
           company: unsanitizeText(getColValue(row, headerMap, "company", 3)).trim() || "HSSE Operations",
-          uid: uidToUse
+          uid: uidToUse,
+          photoUrl: normalizeDriveLh3Url(unsanitizeText(getColValue(row, headerMap, "photo_url", 8)).trim())
         },
         serverTime: new Date().getTime()
       };
@@ -1457,6 +1472,7 @@ function loginUserInSheet(ss, data) {
 
 function upsertUserInSheet(ss, data) {
   var sheet = getUsersSheet(ss, true);
+  ensureHeadersPresent(sheet, USER_HEADERS);
   var email = String(data.email || "").trim().toLowerCase();
   if (email === "") return null;
 
@@ -1465,6 +1481,19 @@ function upsertUserInSheet(ss, data) {
   var company = String(data.company || "HSSE Operations").trim();
   var uid = String(data.uid || "").trim();
   var rawPassword = String(data.password || "");
+  var photoUrl = normalizeDriveLh3Url(String(data.photoUrl || "").trim());
+  if (data.image || data.photoBase64) {
+    var safeUserKey = email.replace(new RegExp("[^A-Za-z0-9_-]", "g"), "_");
+    var uploadedProfile = saveEvidencePhotoToDrive(
+      data.image || data.photoBase64,
+      data.mimeType || "image/jpeg",
+      "profile_" + safeUserKey + "_" + new Date().getTime() + ".jpg",
+      DRIVE_PROFILE_FOLDER
+    );
+    if (uploadedProfile !== "") {
+      photoUrl = uploadedProfile;
+    }
+  }
 
   var tz = ss.getSpreadsheetTimeZone() || "Asia/Jakarta";
   var nowIso = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd HH:mm:ss");
@@ -1481,8 +1510,10 @@ function upsertUserInSheet(ss, data) {
         if (role !== "") setCellByHeader(sheet, headerMap, r, "role", sanitizeSheetText(role));
         if (company !== "") setCellByHeader(sheet, headerMap, r, "company", sanitizeSheetText(company));
         if (uid !== "") setCellByHeader(sheet, headerMap, r, "uid", sanitizeSheetText(uid));
+        if (photoUrl !== "") setCellByHeader(sheet, headerMap, r, "photo_url", photoUrl);
         setCellByHeader(sheet, headerMap, r, "updated_at", nowIso);
-        return { name: name, email: email, role: role, company: company, uid: uid };
+        var finalPhoto = photoUrl || normalizeDriveLh3Url(unsanitizeText(getColValue(values[i], headerMap, "photo_url", 8)).trim());
+        return { name: name, email: email, role: role, company: company, uid: uid, photoUrl: finalPhoto };
       }
     }
   }
@@ -1496,10 +1527,11 @@ function upsertUserInSheet(ss, data) {
     "password": rawPassword !== "" ? sanitizeSheetText(hashPasswordServer(rawPassword)) : "",
     "uid": sanitizeSheetText(finalUid),
     "created_at": nowIso,
-    "updated_at": nowIso
+    "updated_at": nowIso,
+    "photo_url": photoUrl
   });
 
-  return { name: name, email: email, role: role, company: company, uid: finalUid };
+  return { name: name, email: email, role: role, company: company, uid: finalUid, photoUrl: photoUrl };
 }
 
 function deleteUserInSheet(ss, data) {

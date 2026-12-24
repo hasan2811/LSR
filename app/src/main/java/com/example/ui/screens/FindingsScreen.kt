@@ -778,6 +778,14 @@ fun EnterpriseFindingCard(
         else -> if (language == AppLanguage.ID) "Terbuka (Open)" else "Open"
     }
 
+    val statusIcon = when (statusNormalized) {
+        "CLOSED" -> Icons.Outlined.CheckCircle
+        "ACTION_SUBMITTED", "IN_REVIEW", "IN_PROGRESS" -> Icons.Default.Schedule
+        else -> Icons.Outlined.ErrorOutline
+    }
+
+    val severityRingColor = if (finding.isCritical) DangerRed else Color(0xFFEAB308)
+
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -801,7 +809,7 @@ fun EnterpriseFindingCard(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-            // Header Row: Source Badge (optional) + Rule ID + Critical Badge + Status Badge
+            // Header Row: Rule ID + SLA on Left, Circular Severity-Ring Status Icon on Right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -809,121 +817,66 @@ fun EnterpriseFindingCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 6.dp)
                 ) {
                     if (showSourceBadge) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SafetyBlue.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, SafetyBlue.copy(alpha = 0.38f))
-                        ) {
-                            Text(
-                                text = "LSR",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = SafetyBlue,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
                         Text(
-                            text = finding.ruleId,
+                            text = "LSR",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SafetyBlue,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            softWrap = false
                         )
                     }
-
-                    if (finding.isCritical) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = CriticalOrange.copy(alpha = 0.15f),
-                            border = BorderStroke(1.dp, CriticalOrange.copy(alpha = 0.4f))
-                        ) {
-                            Text(
-                                text = "CRIT",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = CriticalOrange,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    Text(
+                        text = finding.ruleId,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
 
                     if (finding.isOverdue()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = DangerRed.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = AppStrings.get("sla_overdue", language),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = DangerRed,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            )
-                        }
+                        Text(
+                            text = AppStrings.get("sla_overdue", language),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            color = DangerRed,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     } else if (!finding.status.equals("CLOSED", ignoreCase = true)) {
                         val remHours = finding.slaRemainingHours().coerceAtLeast(0L)
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = AmberGold.copy(alpha = 0.12f)
-                        ) {
-                            Text(
-                                text = "${remHours}h",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AmberGold,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                            )
-                        }
+                        Text(
+                            text = "${remHours}h",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AmberGold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
 
-                // Status Badge
+                // Circular Severity-Ring Status Icon
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = statusColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
+                    shape = CircleShape,
+                    color = statusColor.copy(alpha = 0.08f),
+                    border = BorderStroke(2.2.dp, severityRingColor),
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(statusColor)
-                        )
-                        Text(
-                            text = statusLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = statusColor,
-                            maxLines = 1,
-                            softWrap = false
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = statusLabel,
+                            tint = statusColor,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }

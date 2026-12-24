@@ -133,6 +133,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                 }.timeInMillis
                 DateRangeFilter.LAST_7_DAYS -> now - 7L * 86_400_000L
                 DateRangeFilter.LAST_30_DAYS -> now - 30L * 86_400_000L
+                DateRangeFilter.CUSTOM -> criteria.customStartDateMs ?: 0L
             }
             val criticalCutoff = now - 24L * 3_600_000L
             val highCutoff = now - 72L * 3_600_000L
@@ -141,7 +142,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
             val cleanQuery = query.trim()
             val filterKey = "$projectId|$statusFilter|$cleanQuery|${criteria.hashCode()}"
 
-            val localPage = lsrDao.getFindingsPageByCursor(
+            val rawLocalPage = lsrDao.getFindingsPageByCursor(
                 projectId = projectId,
                 statusFilter = statusFilter,
                 query = cleanQuery,
@@ -156,6 +157,11 @@ class LsrRepository(private val lsrDao: LsrDao) {
                 cursorId = cursorId,
                 pageSize = pageSize
             )
+            val localPage = if (criteria.dateRange == DateRangeFilter.CUSTOM && criteria.customEndDateMs != null) {
+                rawLocalPage.filter { it.timestamp <= criteria.customEndDateMs }
+            } else {
+                rawLocalPage
+            }
             localPage.forEach { l1FindingDetailCache.put(it.id, it) }
 
             if (localPage.isNotEmpty()) {
@@ -164,7 +170,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     PagedFindingsResult(
                         items = localPage,
                         nextCursor = FindingCursor(last.timestamp, last.id, last.remoteDocId),
-                        endReached = localPage.size < pageSize,
+                        endReached = rawLocalPage.size < pageSize,
                         fromCache = true
                     )
                 )
@@ -977,8 +983,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         applicableModules: List<String> = emptyList(),
         scriptUrl: String,
         isGasSyncEnabled: Boolean = true,
-        firebaseUrl: String = "https://lowerzakum-482af-default-rtdb.firebaseio.com",
-        isFirebaseSyncEnabled: Boolean = true,
+        firebaseUrl: String = "",
+        isFirebaseSyncEnabled: Boolean = false,
         userUid: String = "",
         userEmail: String = "",
         projectId: String = "",
@@ -988,7 +994,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         locationFix: LocationCheckResult.VerifiedFix,
         entryFlag: String = "ON_TIME",
         incidentDate: String = "",
-        lateEntryReason: String = ""
+        lateEntryReason: String = "",
+        answerPhotos: Map<String, CapturedEvidenceResult> = emptyMap()
     ): Result<Unit> {
         return withContext(Dispatchers.IO) {
             try {
@@ -1112,6 +1119,10 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     val picEmail = ans.assignedPicEmail
                     val picRole = if (hasAssignedPic) ans.assignedPicRole else "PIC"
 
+                    val capturedPhoto = answerPhotos[ruleId]
+                    val localPhotoPath = capturedPhoto?.file?.absolutePath.orEmpty()
+                    val photoSha = capturedPhoto?.photoSha256 ?: AntiTamperCrypto.EMPTY_PHOTO_HASH
+
                     val findingPrevHash = latestChainHash
                     val findingHash = AntiTamperCrypto.sha256Hex(
                         AntiTamperCrypto.buildLsrCanonicalString(
@@ -1124,7 +1135,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             lat = locationFix.latitude,
                             lng = locationFix.longitude,
                             accuracyMeters = locationFix.accuracyMeters,
-                            photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                            photoSha256 = photoSha,
                             prevHash = findingPrevHash
                         )
                     )
@@ -1152,12 +1163,13 @@ class LsrRepository(private val lsrDao: LsrDao) {
                         isSynced = false,
                         projectId = projectId,
                         company = company,
+                        evidencePhotoUri = localPhotoPath,
                         capturedAt = now,
                         gpsTime = gpsTime,
                         latitude = locationFix.latitude,
                         longitude = locationFix.longitude,
                         accuracyMeters = locationFix.accuracyMeters,
-                        photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                        photoSha256 = photoSha,
                         prevHash = findingPrevHash,
                         recordHash = findingHash,
                         entryFlag = normalizedFlag,
@@ -1182,7 +1194,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
                                 latitude = locationFix.latitude,
                                 longitude = locationFix.longitude,
                                 accuracyMeters = locationFix.accuracyMeters,
-                                photoSha256 = AntiTamperCrypto.EMPTY_PHOTO_HASH,
+                                photoPath = localPhotoPath,
+                                photoSha256 = photoSha,
                                 prevHash = findingPrevHash,
                                 recordHash = findingHash,
                                 entryFlag = normalizedFlag,
@@ -1335,6 +1348,13 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     fObj.put("inspectorName", finding.inspectorName)
                     fObj.put("picName", finding.assignedPicName)
                     fObj.put("picEmail", finding.assignedPicEmail)
+                    fObj.put("photoSha256", finding.photoSha256)
+                    if (finding.evidencePhotoUri.isNotBlank()) {
+                        encodeFileToBase64(finding.evidencePhotoUri)?.let { b64 ->
+                            fObj.put("image", b64)
+                            fObj.put("mimeType", "image/jpeg")
+                        }
+                    }
                     findingsArray.put(fObj)
 
                     firestoreFindingsList.add(
@@ -1357,6 +1377,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
 
                 var gasSuccess = false
                 var firebaseSuccess = false
+                val uploadedGasPhotos = mutableMapOf<String, String>()
 
                 // 1. Google Apps Script Webhook Sync (HTTPS TLS 1.3 + X-Signature)
                 var serverReceipt = 0L
@@ -1378,7 +1399,33 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             val raw = response.body?.string().orEmpty()
                             if (response.isSuccessful) {
                                 gasSuccess = true
-                                serverReceipt = runCatching { JSONObject(raw).optLong("serverTime", 0L) }.getOrDefault(0L)
+                                runCatching {
+                                    val respJson = JSONObject(raw)
+                                    serverReceipt = respJson.optLong("serverTime", 0L)
+                                    val photosObj = respJson.optJSONObject("findingPhotos")
+                                    if (photosObj != null) {
+                                        val keys = photosObj.keys()
+                                        while (keys.hasNext()) {
+                                            val k = keys.next()
+                                            val normalized = normalizeDriveLh3Url(photosObj.optString(k, ""))
+                                            if (normalized.isNotBlank()) uploadedGasPhotos[k] = normalized
+                                        }
+                                    }
+                                }
+                                if (uploadedGasPhotos.isNotEmpty()) {
+                                    newFindings.forEach { f ->
+                                        val key = "${f.timestamp}_${f.ruleId}_${f.area}"
+                                        val url = uploadedGasPhotos[key].orEmpty()
+                                        if (url.isNotBlank()) {
+                                            lsrDao.updateFindingEvidencePhoto(
+                                                id = f.id,
+                                                localUri = f.evidencePhotoUri,
+                                                remoteUrl = url,
+                                                photoSha256 = f.photoSha256
+                                            )
+                                        }
+                                    }
+                                }
                                 Log.d("LsrRepository", "Successfully synced with Google Apps Script Webhook")
                             } else {
                                 Log.e("LsrRepository", "GAS sync returned code ${response.code}")
@@ -1394,7 +1441,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                     // 2A. Native Cloud Firestore sync (Scoped under /projects/{projectId})
                     try {
                         val db = FirebaseFirestore.getInstance()
-                        val resolvedProjId = projectId.ifBlank { "lower-zakum-operations" }
+                        val resolvedProjId = projectId.ifBlank { "default_proj" }
                         val firestoreDoc = hashMapOf<String, Any>(
                             "inspectionId" to recordId,
                             "projectId" to resolvedProjId,
@@ -1440,6 +1487,26 @@ class LsrRepository(private val lsrDao: LsrDao) {
 
                         // Also batch write findings to scoped /projects/{projId}/findings collection
                         newFindings.forEach { finding ->
+                            val key = "${finding.timestamp}_${finding.ruleId}_${finding.area}"
+                            var remoteProofUrl = uploadedGasPhotos[key].orEmpty().ifBlank { finding.evidencePhotoUrl }
+                            if (remoteProofUrl.isBlank() && finding.evidencePhotoUri.isNotBlank()) {
+                                val upRes = EvidencePhotoHelper.uploadEvidenceToFirebaseStorage(
+                                    localFilePath = finding.evidencePhotoUri,
+                                    projectId = resolvedProjId,
+                                    findingId = finding.id
+                                )
+                                if (upRes.isSuccess) {
+                                    remoteProofUrl = normalizeDriveLh3Url(upRes.getOrDefault(""))
+                                    if (remoteProofUrl.isNotBlank()) {
+                                        lsrDao.updateFindingEvidencePhoto(
+                                            id = finding.id,
+                                            localUri = finding.evidencePhotoUri,
+                                            remoteUrl = remoteProofUrl,
+                                            photoSha256 = finding.photoSha256
+                                        )
+                                    }
+                                }
+                            }
                             val findingDoc = hashMapOf<String, Any>(
                                 "id" to "finding_${finding.id}",
                                 "projectId" to resolvedProjId,
@@ -1457,6 +1524,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                                 "picName" to finding.assignedPicName,
                                 "picEmail" to finding.assignedPicEmail,
                                 "picRole" to finding.assignedPicRole,
+                                "proofPhotos" to if (remoteProofUrl.isNotBlank()) listOf(remoteProofUrl) else emptyList<String>(),
                                 "capturedAt" to finding.capturedAt,
                                 "gpsTime" to finding.gpsTime,
                                 "recordHash" to finding.recordHash,
@@ -1706,6 +1774,9 @@ class LsrRepository(private val lsrDao: LsrDao) {
                             val roleVal = uObj.optString("role", "").trim().ifBlank { "HSE Officer" }
                             val companyVal = uObj.optString("company", "").trim().ifBlank { "HSSE Operations" }
                             val uidVal = uObj.optString("uid", "").trim().ifBlank { "gas_${emailVal.hashCode()}" }
+                            val photoVal = normalizeDriveLh3Url(
+                                uObj.optString("photoUrl", uObj.optString("photo_url", ""))
+                            ).ifBlank { null }
                             pulledUsers.add(
                                 FirestoreUser(
                                     uid = uidVal,
@@ -1714,6 +1785,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
                                     email = emailVal,
                                     company = companyVal,
                                     position = roleVal,
+                                    photoURL = photoVal,
                                     searchKeywords = listOf(nameVal.lowercase(), emailVal)
                                 )
                             )
@@ -1908,6 +1980,54 @@ class LsrRepository(private val lsrDao: LsrDao) {
         }
     }
 
+    suspend fun uploadProfilePhotoToGas(
+        scriptUrl: String,
+        name: String,
+        email: String,
+        role: String,
+        company: String,
+        uid: String,
+        photoFile: File
+    ): Result<String> {
+        if (!SecurityNetworkClient.isValidHttpsUrl(scriptUrl)) {
+            return Result.failure(IllegalArgumentException("URL GAS wajib HTTPS (TLS 1.3)"))
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                val base64 = encodeFileToBase64(photoFile.absolutePath)
+                    ?: return@withContext Result.failure(IllegalStateException("File foto profil tidak ditemukan"))
+                val payload = JSONObject().apply {
+                    put("action", "sync_user")
+                    put("name", name.trim())
+                    put("email", email.trim().lowercase())
+                    put("role", role.trim())
+                    put("company", company.trim())
+                    put("uid", uid.trim())
+                    put("image", base64)
+                    put("mimeType", "image/jpeg")
+                }
+                val req = SecurityNetworkClient.buildSignedPostRequest(scriptUrl.trim(), payload.toString())
+                okHttpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful || !raw.trimStart().startsWith("{")) {
+                        return@withContext Result.failure(IllegalStateException("GAS HTTP ${resp.code}"))
+                    }
+                    val json = JSONObject(raw)
+                    if (json.optString("status").equals("error", true)) {
+                        return@withContext Result.failure(IllegalStateException(json.optString("message", "Gagal upload foto profil")))
+                    }
+                    val userObj = json.optJSONObject("user")
+                    val rawUrl = userObj?.optString("photoUrl", "").orEmpty()
+                        .ifBlank { json.optString("photoUrl", "") }
+                    val normalized = normalizeDriveLh3Url(rawUrl)
+                    Result.success(normalized)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
     private fun parseGasUserObject(
         uObj: JSONObject?,
         fallbackEmail: String,
@@ -1925,6 +2045,9 @@ class LsrRepository(private val lsrDao: LsrDao) {
             .ifBlank { "HSSE Operations" }
         val cleanUid = (uObj?.optString("uid", "") ?: fallbackUid).trim()
             .ifBlank { "gas_${cleanEmail.hashCode()}" }
+        val cleanPhoto = normalizeDriveLh3Url(
+            uObj?.optString("photoUrl", uObj.optString("photo_url", "")).orEmpty()
+        ).ifBlank { null }
         return FirestoreUser(
             uid = cleanUid,
             displayName = cleanName,
@@ -1932,6 +2055,7 @@ class LsrRepository(private val lsrDao: LsrDao) {
             email = cleanEmail,
             company = cleanCompany,
             position = cleanRole,
+            photoURL = cleanPhoto,
             searchKeywords = listOf(cleanName.lowercase(), cleanEmail)
         )
     }
@@ -1948,12 +2072,8 @@ class LsrRepository(private val lsrDao: LsrDao) {
         }
     }
 
-    private fun normalizeDriveLh3Url(rawUrl: String): String {
-        val clean = rawUrl.trim()
-        if (clean.isBlank()) return ""
-        val driveId = EObsRepository.extractDriveFileId(clean)
-        return if (driveId != null) "https://lh3.googleusercontent.com/d/$driveId" else clean
-    }
+    private fun normalizeDriveLh3Url(rawUrl: String): String =
+        EObsRepository.normalizeLh3Url(rawUrl)
 
     suspend fun pushFindingUpdateToGas(
         scriptUrl: String,

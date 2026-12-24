@@ -2,18 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -21,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -34,6 +28,7 @@ import com.example.data.*
 import com.example.ui.AppNavTab
 import com.example.ui.SettingsSection
 import com.example.ui.theme.*
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,110 +36,108 @@ import java.util.Locale
 @Composable
 fun HsseSidebarDrawerContent(
     language: AppLanguage,
-    currentUser: UserProfile?,
-    inspectorName: String,
-    companyName: String,
-    inspectorRole: String,
     activeProject: FirestoreProject?,
     currentTab: AppNavTab,
     openFindingsCount: Int,
     openEObsCount: Int,
-    checklistCount: Int,
-    themeMode: AppThemeMode,
+    currentUser: UserProfile? = null,
+    inspectorName: String = "",
+    inspectorRole: String = "",
+    companyName: String = "",
     onCloseDrawer: () -> Unit,
     onSelectActivity: () -> Unit,
     onSelectDashboard: () -> Unit,
-    onSelectLsrRecap: () -> Unit,
-    onOpenEObsTracker: () -> Unit,
-    onSelectVerifyIntegrity: () -> Unit = {},
-    onStartLsrForm: () -> Unit,
-    onStartEObsForm: () -> Unit,
-    onOpenProjectDialog: () -> Unit,
     onOpenSettingsSection: (SettingsSection) -> Unit,
-    onThemeModeChange: (AppThemeMode) -> Unit,
-    onToggleLanguage: () -> Unit,
-    onOpenGasGuide: () -> Unit,
-    onSignOut: () -> Unit
+    onOpenProfile: () -> Unit = { onOpenSettingsSection(SettingsSection.PROFILE) }
 ) {
-    val isId = language == AppLanguage.ID
-    val displayName = currentUser?.displayName?.ifBlank { inspectorName } ?: inspectorName.ifBlank { "Inspector" }
-    val displayRole = currentUser?.role?.ifBlank { inspectorRole } ?: inspectorRole.ifBlank { "HSE Inspector" }
-    val displayCompany = currentUser?.company?.ifBlank { companyName } ?: companyName.ifBlank { "HSSE Tech" }
-    val isDemo = currentUser?.uid?.startsWith("demo_") == true
-    val initials = displayName.split(" ").filter { it.isNotBlank() }.take(2)
-        .joinToString("") { it.take(1).uppercase() }.ifBlank { "HS" }
 
     ModalDrawerSheet(
-        modifier = Modifier.widthIn(min = 290.dp, max = 330.dp),
+        modifier = Modifier.widthIn(min = 276.dp, max = 316.dp),
         drawerContainerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 14.dp)
         ) {
-            // Rich User & Workspace Profile Header
-            Box(
+            // Clean Sidebar Header: Transparent Logo + Active Project Name (Personal Workspace)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(DarkNavySurface, Color(0xFF1E293B))
-                        )
-                    )
-                    .statusBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 18.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            HseBrandBadge(containerSize = 32.dp, logoSize = 20.dp)
-                            Text(
-                                text = "HSSE Tech",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp,
-                                color = Color.White
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isDemo) BrandEmerald.copy(alpha = 0.24f) else SafetyBlue.copy(alpha = 0.24f),
-                            border = BorderStroke(1.dp, (if (isDemo) BrandEmeraldLight else SafetyBlue).copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = if (isDemo) "DEMO MODE" else "CLOUD",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HseBrandLogo(size = 30.dp)
+                    Text(
+                        text = activeProject?.name?.takeIf { it.isNotBlank() } ?: "Workspace",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onCloseDrawer, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.clickable { onOpenSettingsSection(SettingsSection.PROFILE) }
+            // Clickable User Profile Card in Sidebar (Photo + Name + Role/Company, opens Profile photo & account)
+            val displayName = currentUser?.displayName?.ifBlank { inspectorName.ifBlank { "Inspector HSE" } }
+                ?: inspectorName.ifBlank { "Inspector HSE" }
+            val displayRole = inspectorRole.ifBlank { currentUser?.role ?: "HSE Inspector" }
+            val displayCompany = companyName.ifBlank { currentUser?.company ?: "" }
+            val initials = displayName.split(" ")
+                .filter { it.isNotBlank() }
+                .take(2)
+                .joinToString("") { it.take(1).uppercase() }
+                .ifBlank { "HS" }
+            val normalizedPhoto = EObsRepository.normalizeLh3Url(currentUser?.photoUrl.orEmpty())
+
+            Surface(
+                onClick = onOpenProfile,
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = BrandEmerald,
+                        border = BorderStroke(1.5.dp, BrandEmerald.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(42.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(BrandEmerald),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val photoUrl = currentUser?.photoUrl
-                            if (!photoUrl.isNullOrBlank()) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (normalizedPhoto.isNotBlank()) {
+                                val photoModel: Any = if (normalizedPhoto.startsWith("/")) {
+                                    File(normalizedPhoto)
+                                } else {
+                                    normalizedPhoto
+                                }
                                 AsyncImage(
-                                    model = photoUrl,
+                                    model = photoModel,
                                     contentDescription = displayName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -153,80 +146,46 @@ fun HsseSidebarDrawerContent(
                                 Text(
                                     text = initials,
                                     color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 18.sp
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "$displayRole • $displayCompany",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = currentUser?.email.orEmpty(),
-                                fontSize = 10.sp,
-                                color = BrandEmeraldLight,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
 
-                    Surface(
-                        onClick = onOpenProjectDialog,
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White.copy(alpha = 0.09f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Default.FolderSpecial, contentDescription = null, tint = BrandEmeraldLight, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = activeProject?.name ?: (if (isId) "Workspace Default" else "Default Workspace"),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = if (isId) "Ganti" else "Switch",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BrandEmeraldLight
-                            )
-                        }
+                        Text(
+                            text = displayName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = listOf(displayRole, displayCompany).filter { it.isNotBlank() }.joinToString(" • "),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Section 1: Menu (Short & Clean)
-            SidebarSectionTitle(AppStrings.get("sidebar_modules", language))
+            // Primary Workspace Destinations: Feed & Dashboard
             val totalOpenIssues = openFindingsCount + openEObsCount
             SidebarMenuItem(
                 icon = Icons.Outlined.DynamicFeed,
@@ -243,153 +202,29 @@ fun HsseSidebarDrawerContent(
                 accentColor = SafetyBlue,
                 onClick = onSelectDashboard
             )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            // Bottom Footer: Settings & Support Guide (Logout lives in top-right profile menu)
             SidebarMenuItem(
-                icon = Icons.Outlined.Shield,
-                label = AppStrings.get("nav_lsr_recap", language),
-                selected = currentTab == AppNavTab.LSR_RECAP,
+                icon = Icons.Outlined.Settings,
+                label = AppStrings.get("profile_menu_settings", language),
+                selected = currentTab == AppNavTab.SETTINGS,
                 accentColor = SafetyBlue,
-                onClick = onSelectLsrRecap
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.Analytics,
-                label = AppStrings.get("nav_tracker", language),
-                selected = currentTab == AppNavTab.TRACKER,
-                accentColor = BrandEmerald,
-                onClick = onOpenEObsTracker
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.VerifiedUser,
-                label = AppStrings.get("verify_integrity_btn", language),
-                selected = currentTab == AppNavTab.INTEGRITY,
-                accentColor = BrandEmerald,
-                onClick = onSelectVerifyIntegrity
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.AddCircleOutline,
-                label = AppStrings.get("form_eobs_btn", language),
-                accentColor = BrandEmerald,
-                onClick = onStartEObsForm
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.AssignmentTurnedIn,
-                label = AppStrings.get("form_lsr_btn", language),
-                accentColor = SafetyBlue,
-                onClick = onStartLsrForm
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Section 2: Settings
-            SidebarSectionTitle(AppStrings.get("sidebar_settings", language))
-            SidebarMenuItem(
-                icon = Icons.Outlined.ManageAccounts,
-                label = AppStrings.get("profile_menu_profile", language),
-                onClick = { onOpenSettingsSection(SettingsSection.PROFILE) }
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.Checklist,
-                label = if (isId) "Modul LSR" else "Modules",
-                badgeText = "$checklistCount",
-                onClick = { onOpenSettingsSection(SettingsSection.MODULES) }
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.CloudSync,
-                label = "Cloud Sync",
-                badgeText = "CF/GAS",
-                onClick = { onOpenSettingsSection(SettingsSection.CLOUD) }
-            )
-            SidebarMenuItem(
-                icon = Icons.Outlined.NotificationsActive,
-                label = if (isId) "Notifikasi" else "Alerts",
-                onClick = { onOpenSettingsSection(SettingsSection.NOTIFICATIONS) }
-            )
-
-            // Quick Theme & Language Controls inside Sidebar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        AppThemeMode.SYSTEM to AppStrings.get("theme_system", language),
-                        AppThemeMode.LIGHT to AppStrings.get("theme_light", language),
-                        AppThemeMode.DARK to AppStrings.get("theme_dark", language)
-                    ).forEach { (mode, label) ->
-                        val active = themeMode == mode
-                        FilterChip(
-                            selected = active,
-                            onClick = { onThemeModeChange(mode) },
-                            label = { Text(label, fontSize = 10.sp, maxLines = 1) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onToggleLanguage,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isId) "Bahasa: ID 🇮🇩" else "Language: EN 🇬🇧",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Section 3: Support & Account
-            SidebarSectionTitle(AppStrings.get("sidebar_support", language))
-            SidebarMenuItem(
-                icon = Icons.AutoMirrored.Filled.MenuBook,
-                label = if (isId) "Panduan GAS" else "GAS Guide",
-                onClick = onOpenGasGuide
+                onClick = { onOpenSettingsSection(SettingsSection.HUB) }
             )
             SidebarMenuItem(
                 icon = Icons.AutoMirrored.Filled.HelpOutline,
-                label = AppStrings.get("profile_menu_support", language),
+                label = AppStrings.get("sidebar_guide", language),
                 onClick = { onOpenSettingsSection(SettingsSection.SUPPORT) }
             )
-            SidebarMenuItem(
-                icon = Icons.Outlined.Info,
-                label = if (isId) "Tentang" else "About",
-                onClick = { onOpenSettingsSection(SettingsSection.ABOUT) }
-            )
-            SidebarMenuItem(
-                icon = Icons.AutoMirrored.Filled.Logout,
-                label = AppStrings.get("profile_menu_logout", language),
-                accentColor = DangerRed,
-                onClick = onSignOut
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            TextButton(
-                onClick = onCloseDrawer,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(if (isId) "Tutup Menu" else "Close Menu", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
         }
     }
-}
-
-@Composable
-private fun SidebarSectionTitle(title: String) {
-    Text(
-        text = title.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.ExtraBold,
-        letterSpacing = 0.7.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-    )
 }
 
 @Composable

@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.sp
 import com.example.data.*
 import com.example.ui.components.ActivityFilterBottomSheet
 import com.example.ui.theme.*
-import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -62,7 +61,6 @@ fun UnifiedActivityScreen(
     eobsToken: String,
     pendingEObsCount: Int,
     isRefreshing: Boolean,
-    isSubmittingEObs: Boolean,
     currentUserName: String,
     currentUserCompany: String = "",
     filterCriteria: ActivityFilterCriteria,
@@ -71,81 +69,26 @@ fun UnifiedActivityScreen(
     availableLocations: List<String>,
     onRefresh: () -> Unit,
     onFlushEObsOutbox: () -> Unit,
-    onUpdateEObsAction: (
-        entity: EObsObservationEntity,
-        newStatus: String,
-        notes: String,
-        rating: Int,
-        capturedEvidence: CapturedEvidenceResult?,
-        onDone: () -> Unit
-    ) -> Unit,
-    onSendEObsReminder: (observationId: String) -> Unit,
-    onGetFindingActionLogs: (findingId: Int) -> Flow<List<ActionHistoryLog>>,
-    onAssignFindingPic: (findingId: Int, name: String, email: String, role: String) -> Unit,
-    onSubmitFindingPicAction: (findingId: Int, action: String, evidence: String) -> Unit,
-    onVerifyAndCloseFinding: (findingId: Int, rating: Int, comment: String) -> Unit,
-    onReopenFinding: (findingId: Int, reason: String) -> Unit,
-    onAttachFindingEvidencePhoto: (findingId: Int, captured: CapturedEvidenceResult) -> Unit,
-    onSendFindingMessage: (findingId: Int, message: String) -> Unit,
-    onSendFindingReminder: (findingId: Int) -> Unit,
-    canManageFinding: (FindingItem) -> Boolean,
+    primaryScopeFilter: String = "ALL",
+    onPrimaryScopeFilterChange: (String) -> Unit = {},
+    onOpenObservationDetail: (EObsObservationEntity) -> Unit = {},
+    onOpenFindingDetail: (FindingItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isId = language == AppLanguage.ID
     // Default Activity Scope = My Responsibility ("MY_RESPONSIBILITY")
     var activityScope by remember { mutableStateOf("MY_RESPONSIBILITY") } // MY_RESPONSIBILITY, ALL, MY_COMPANY, MY_SUBMISSION
-    var primaryScopeFilter by remember { mutableStateOf("ALL") } // ALL, EOBS, LSR, NEARMISS
     var statusFilter by remember { mutableStateOf("ALL") } // ALL, OPEN, IN_PROGRESS, CLOSED
     var activityScopeExpanded by remember { mutableStateOf(false) }
-    var primaryScopeExpanded by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showFilterSheet by remember { mutableStateOf(false) }
 
-    var selectedObsForDetail by remember { mutableStateOf<EObsObservationEntity?>(null) }
-    var selectedFindingForDetail by remember { mutableStateOf<FindingItem?>(null) }
-
-    val currentActiveFinding = remember(selectedFindingForDetail, findings) {
-        if (selectedFindingForDetail == null) null
-        else findings.find { it.id == selectedFindingForDetail!!.id } ?: selectedFindingForDetail
-    }
-
-    if (currentActiveFinding != null) {
-        FindingDetailScreen(
-            language = language,
-            finding = currentActiveFinding,
-            teamRoster = teamRoster,
-            actionLogsFlow = onGetFindingActionLogs(currentActiveFinding.id),
-            canManageFinding = canManageFinding(currentActiveFinding),
-            onBack = { selectedFindingForDetail = null },
-            onAssignPic = { name, email, role ->
-                onAssignFindingPic(currentActiveFinding.id, name, email, role)
-            },
-            onSubmitAction = { action, evidence ->
-                onSubmitFindingPicAction(currentActiveFinding.id, action, evidence)
-            },
-            onVerifyAndClose = { rating, comment ->
-                onVerifyAndCloseFinding(currentActiveFinding.id, rating, comment)
-            },
-            onReopen = { reason ->
-                onReopenFinding(currentActiveFinding.id, reason)
-            },
-            onAttachEvidencePhoto = { captured ->
-                onAttachFindingEvidencePhoto(currentActiveFinding.id, captured)
-            },
-            onSendMessage = { msg ->
-                onSendFindingMessage(currentActiveFinding.id, msg)
-            },
-            onSendReminder = {
-                onSendFindingReminder(currentActiveFinding.id)
-            }
-        )
-        return
-    }
-
+    // Activity records safety issues only: negative e.Obs + LSR NO findings
+    // (Positive e.Obs & LSR YES compliance are tallied on Dashboard)
     val combinedEntries = remember(observations, findings) {
-        val eobsItems = observations.map { obs ->
-            UnifiedActivityEntry.EObs(obs, parseEObsTimestampMs(obs))
-        }
+        val eobsItems = observations
+            .filter { !EObsMasterSettings.isPositiveFindingType(it.typeOfFinding) }
+            .map { obs -> UnifiedActivityEntry.EObs(obs, parseEObsTimestampMs(obs)) }
         val lsrItems = findings.map { finding ->
             UnifiedActivityEntry.Lsr(finding, finding.timestamp)
         }
@@ -330,17 +273,13 @@ fun UnifiedActivityScreen(
         "MY_RESPONSIBILITY" -> if (isId) "Tanggung Jawab Saya" else "My Responsibility"
         "MY_COMPANY" -> if (isId) "Perusahaan Saya" else "My Company"
         "MY_SUBMISSION" -> if (isId) "Laporan Saya" else "My Submission"
-        else -> if (isId) "Semua Aktivitas" else "All Activity"
+        else -> if (isId) "Semua Isu" else "All Issues"
     }
 
-    val primaryScopeLabel = when (primaryScopeFilter) {
-        "EOBS" -> "e.Obs"
-        "LSR" -> "LSR"
-        "NEARMISS" -> "Nearmiss"
-        else -> if (isId) "Semua" else "All"
-    }
-
-    val hasAdvancedFilter = filterCriteria.activeCount > 0 || searchQuery.isNotBlank()
+    val activeFilterBadgeCount = filterCriteria.activeCount +
+        (if (searchQuery.isNotBlank()) 1 else 0) +
+        (if (primaryScopeFilter != "ALL") 1 else 0)
+    val hasAdvancedFilter = activeFilterBadgeCount > 0
 
     Column(
         modifier = modifier
@@ -403,7 +342,7 @@ fun UnifiedActivityScreen(
                 ) {
                     val scopeOptions = listOf(
                         Triple("MY_RESPONSIBILITY", if (isId) "Tanggung Jawab Saya" else "My Responsibility", Pair(Icons.Default.VerifiedUser, myRespCount)),
-                        Triple("ALL", if (isId) "Semua Aktivitas" else "All Activity", Pair(Icons.Default.Public, allScopeCount)),
+                        Triple("ALL", if (isId) "Semua Isu" else "All Issues", Pair(Icons.Default.Public, allScopeCount)),
                         Triple("MY_COMPANY", if (isId) "Perusahaan Saya" else "My Company", Pair(Icons.Default.Business, myCompanyCount)),
                         Triple("MY_SUBMISSION", if (isId) "Laporan Saya" else "My Submission", Pair(Icons.AutoMirrored.Outlined.FactCheck, mySubmissionCount))
                     )
@@ -470,10 +409,10 @@ fun UnifiedActivityScreen(
                 }
                 BadgedBox(
                     badge = {
-                        if (filterCriteria.activeCount > 0 || searchQuery.isNotBlank()) {
+                        if (activeFilterBadgeCount > 0) {
                             Badge(containerColor = DangerRed, contentColor = Color.White) {
                                 Text(
-                                    text = "${filterCriteria.activeCount + if (searchQuery.isNotBlank()) 1 else 0}",
+                                    text = "$activeFilterBadgeCount",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -497,108 +436,6 @@ fun UnifiedActivityScreen(
                         }
                     }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Row 2: Primary Scope / Module Dropdown (All Scope | e.Obs | LSR | Nearmiss)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                Surface(
-                    onClick = { primaryScopeExpanded = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (primaryScopeFilter != "ALL") BrandEmerald.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FilterList,
-                            contentDescription = null,
-                            tint = if (primaryScopeFilter != "ALL") BrandEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (isId) "Scope: $primaryScopeLabel" else "Scope: $primaryScopeLabel",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (primaryScopeFilter != "ALL") BrandEmerald else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = primaryScopeExpanded,
-                    onDismissRequest = { primaryScopeExpanded = false }
-                ) {
-                    val primaryOptions = listOf(
-                        Triple("ALL", if (isId) "Semua (e.Obs & LSR)" else "All (e.Obs & LSR)", Icons.Default.Layers),
-                        Triple("EOBS", "e.Obs", Icons.Default.Visibility),
-                        Triple("LSR", "LSR", Icons.Default.Security),
-                        Triple("NEARMISS", "Nearmiss (NM)", Icons.Default.WarningAmber)
-                    )
-                    primaryOptions.forEach { (key, label, icon) ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = label,
-                                    fontWeight = if (primaryScopeFilter == key) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = if (primaryScopeFilter == key) BrandEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                primaryScopeFilter = key
-                                primaryScopeExpanded = false
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (searchQuery.isNotBlank()) {
-                InputChip(
-                    selected = true,
-                    onClick = { searchQuery = "" },
-                    label = {
-                        Text(
-                            text = "\"$searchQuery\"",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    trailingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp)) }
-                )
             }
         }
 
@@ -751,16 +588,16 @@ fun UnifiedActivityScreen(
                                 }
                             }
                             Text(
-                                text = if (isId) "Belum Ada Aktivitas Sesuai Filter" else "No Matching Activities",
+                                text = if (isId) "Belum Ada Isu Sesuai Filter" else "No Matching Issues",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
                             Text(
                                 text = if (isId)
-                                    "Semua temuan e.Obs dan LSR yang sesuai filter atau tanggung jawab Anda akan tampil di sini."
+                                    "Semua isu yang sesuai filter atau tanggung jawab Anda akan tampil di sini."
                                 else
-                                    "All e.Obs observations and LSR issues matching your filter or responsibility will appear here.",
+                                    "All safety issues matching your filter or responsibility will appear here.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -784,14 +621,14 @@ fun UnifiedActivityScreen(
                                 gatewayConfig = gatewayConfig,
                                 eobsToken = eobsToken,
                                 obs = entry.obs,
-                                showSourceBadge = true,
-                                onClick = { selectedObsForDetail = entry.obs }
+                                showSourceBadge = false,
+                                onClick = { onOpenObservationDetail(entry.obs) }
                             )
                             is UnifiedActivityEntry.Lsr -> EnterpriseFindingCard(
                                 language = language,
                                 finding = entry.finding,
-                                showSourceBadge = true,
-                                onClick = { selectedFindingForDetail = entry.finding }
+                                showSourceBadge = false,
+                                onClick = { onOpenFindingDetail(entry.finding) }
                             )
                         }
                     }
@@ -812,31 +649,14 @@ fun UnifiedActivityScreen(
             onDismiss = { showFilterSheet = false },
             searchQuery = searchQuery,
             onSearchQueryChange = { searchQuery = it },
-            searchPlaceholder = if (isId) "Cari observasi, temuan, area, atau PIC..." else "Search observation, finding, area, or PIC..."
-        )
-    }
-
-    selectedObsForDetail?.let { obs ->
-        val latestObs = observations.find { it.observationId == obs.observationId } ?: obs
-        EObsDetailDialog(
-            language = language,
-            gatewayConfig = gatewayConfig,
-            eobsToken = eobsToken,
-            observation = latestObs,
-            currentUserName = currentUserName,
-            isSubmitting = isSubmittingEObs,
-            onDismiss = { selectedObsForDetail = null },
-            onUpdateAction = { newStatus, notes, rating, captured ->
-                onUpdateEObsAction(latestObs, newStatus, notes, rating, captured) {
-                    selectedObsForDetail = null
-                }
-            },
-            onSendReminder = { onSendEObsReminder(latestObs.observationId) }
+            searchPlaceholder = if (isId) "Cari observasi, temuan, area, atau PIC..." else "Search observation, finding, area, or PIC...",
+            primaryScopeFilter = primaryScopeFilter,
+            onPrimaryScopeFilterChange = onPrimaryScopeFilterChange
         )
     }
 }
 
-private fun parseEObsTimestampMs(obs: EObsObservationEntity): Long {
+internal fun parseEObsTimestampMs(obs: EObsObservationEntity): Long {
     val candidates = listOf(obs.timestampText, obs.dateText)
     val patterns = listOf(
         "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",

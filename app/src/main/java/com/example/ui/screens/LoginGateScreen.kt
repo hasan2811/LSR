@@ -53,6 +53,7 @@ fun LoginGateScreen(
     firestoreUsers: List<FirestoreUser>,
     firestoreProjects: List<FirestoreProject>,
     projectSetupConfig: ProjectSetupConfig? = null,
+    activeBackendTier: BackendTier = projectSetupConfig?.backendTier ?: BackendTier.STARTER_GAS,
     onChangeProject: () -> Unit = {},
     onLogin: (email: String, pass: String) -> Unit,
     onRegister: (email: String, pass: String, name: String, company: String, role: String, cert: String) -> Unit,
@@ -141,8 +142,13 @@ fun LoginGateScreen(
                             tint = SafetyTeal,
                             modifier = Modifier.size(14.dp)
                         )
+                        val topPillText = when (activeBackendTier) {
+                            BackendTier.STARTER_GAS -> AppStrings.get("gs_tier_starter_short", language).uppercase()
+                            BackendTier.GROWTH_CLOUDFLARE -> AppStrings.get("gs_tier_growth_short", language).uppercase()
+                            BackendTier.ENTERPRISE_FIREBASE -> AppStrings.get("gs_tier_enterprise_short", language).uppercase()
+                        }
                         Text(
-                            text = "SECURE ENTERPRISE GATEWAY",
+                            text = topPillText,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Black,
                             color = SafetyTeal,
@@ -200,11 +206,10 @@ fun LoginGateScreen(
                 )
 
                 // Active Project & Backend Tier badge + Switch Project action
-                val tierStatusLabel = when (projectSetupConfig?.backendTier) {
+                val tierStatusLabel = when (activeBackendTier) {
                     BackendTier.STARTER_GAS -> AppStrings.get("gs_tier_starter_short", language)
                     BackendTier.GROWTH_CLOUDFLARE -> AppStrings.get("gs_tier_growth_short", language)
                     BackendTier.ENTERPRISE_FIREBASE -> AppStrings.get("gs_tier_enterprise_short", language)
-                    null -> if (isGasEnabled) AppStrings.get("gs_tier_starter_short", language) else AppStrings.get("gs_tier_enterprise_short", language)
                 }
                 val projectBadgeText = if (projectSetupConfig != null && projectSetupConfig.projectCode.isNotBlank()) {
                     "${projectSetupConfig.projectName.ifBlank { projectSetupConfig.projectCode }} (${projectSetupConfig.projectCode}) • $tierStatusLabel"
@@ -571,11 +576,10 @@ fun LoginGateScreen(
                                             tint = SafetyTeal,
                                             modifier = Modifier.size(36.dp)
                                         )
-                                        val emptyBackendTitle = when (projectSetupConfig?.backendTier) {
-                                            BackendTier.STARTER_GAS -> if (isId) "Mode Starter: Google Sheets (Code.gs)" else "Starter Mode: Google Sheets (Code.gs)"
-                                            BackendTier.GROWTH_CLOUDFLARE -> if (isId) "Mode Growth: Cloudflare SaaS" else "Growth Mode: Cloudflare SaaS"
-                                            BackendTier.ENTERPRISE_FIREBASE -> if (isId) "Terhubung ke Firebase (lowerzakum-482af)" else "Connected to Firebase (lowerzakum-482af)"
-                                            null -> if (isId) "Belum Ada Personil Terdaftar" else "No Registered Personnel Yet"
+                                        val emptyBackendTitle = when (activeBackendTier) {
+                                            BackendTier.STARTER_GAS -> if (isId) "Mode Basic: Google Sheets (Apps Script)" else "Basic Mode: Google Sheets (Apps Script)"
+                                            BackendTier.GROWTH_CLOUDFLARE -> if (isId) "Mode Cloudflare Gateway" else "Cloudflare Gateway Mode"
+                                            BackendTier.ENTERPRISE_FIREBASE -> if (isId) "Terhubung ke Firebase Enterprise" else "Connected to Firebase Enterprise"
                                         }
                                         Text(
                                             text = emptyBackendTitle,
@@ -838,8 +842,13 @@ fun LoginGateScreen(
                                 } else {
                                     Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
+                                    val registerBtnLabel = when (activeBackendTier) {
+                                        BackendTier.STARTER_GAS -> if (isId) "Daftar Akun Google Sheets" else "Register Google Sheets Account"
+                                        BackendTier.GROWTH_CLOUDFLARE -> if (isId) "Daftar Akun Workspace" else "Register Workspace Account"
+                                        BackendTier.ENTERPRISE_FIREBASE -> if (isId) "Buat Akun & Sinkron Firestore" else "Create Account & Sync Firestore"
+                                    }
                                     Text(
-                                        text = if (isId) "Buat Akun & Sinkron Firestore" else "Create Account & Sync Firestore",
+                                        text = registerBtnLabel,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp
                                     )
@@ -850,65 +859,67 @@ fun LoginGateScreen(
                 }
             }
 
-            // Database Apps Script Setup (Admin Password Protected)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF1E293B).copy(alpha = 0.78f),
-                border = BorderStroke(
-                    1.dp,
-                    if (isGasEnabled) SafetyTeal.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.14f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showDatabaseSetupDialog = true }
-            ) {
-                Row(
+            // Database Apps Script Setup (Shown ONLY when active tier is Google Apps Script)
+            if (activeBackendTier == BackendTier.STARTER_GAS) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF1E293B).copy(alpha = 0.78f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isGasEnabled) SafetyTeal.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.14f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .clickable { showDatabaseSetupDialog = true }
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isGasEnabled) SafetyTeal.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
-                        modifier = Modifier.size(34.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isDatabaseAdminUnlocked) Icons.Default.LockOpen else Icons.Default.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = if (isGasEnabled) SafetyTeal else Color.White.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isGasEnabled) SafetyTeal.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isDatabaseAdminUnlocked) Icons.Default.LockOpen else Icons.Default.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = if (isGasEnabled) SafetyTeal else Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isId) "Setup Database Apps Script (Khusus Admin)" else "Apps Script Database Setup (Admin Only)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (isGasEnabled)
+                                    (if (isId) "Status: Aktif • Terhubung ke tab 'user' Google Sheets" else "Status: Active • Linked to Google Sheets 'user' tab")
+                                else
+                                    (if (isId) "Status: Nonaktif • Ketuk untuk atur link /exec" else "Status: Disabled • Tap to configure /exec link"),
+                                fontSize = 10.sp,
+                                color = if (isGasEnabled) SafetyTeal else Color.White.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isId) "Setup Database Apps Script (Khusus Admin)" else "Apps Script Database Setup (Admin Only)",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = if (isGasEnabled)
-                                (if (isId) "Status: Aktif • Terhubung ke sheet 'user' & Firestore" else "Status: Active • Linked to 'user' sheet & Firestore")
-                            else
-                                (if (isId) "Status: Nonaktif • Ketuk untuk atur link /exec" else "Status: Disabled • Tap to configure /exec link"),
-                            fontSize = 10.sp,
-                            color = if (isGasEnabled) SafetyTeal else Color.White.copy(alpha = 0.6f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Icon(
+                            imageVector = if (isDatabaseAdminUnlocked) Icons.Default.Settings else Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-
-                    Icon(
-                        imageVector = if (isDatabaseAdminUnlocked) Icons.Default.Settings else Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
-                    )
                 }
             }
 
@@ -919,9 +930,9 @@ fun LoginGateScreen(
             ) {
                 Text(
                     text = if (isId)
-                        "🔒 Sesuai Standar IOGP 459 & OSHA • Data Dienkripsi End-to-End dengan Firebase Security Rules"
+                        "🔒 Sesuai Standar IOGP 459 & OSHA • Enkripsi TLS 1.3 & Penyimpanan Terlindungi"
                     else
-                        "🔒 Compliant with IOGP 459 & OSHA • End-to-End Encrypted via Firebase Security Rules",
+                        "🔒 Compliant with IOGP 459 & OSHA • TLS 1.3 Encrypted & Protected Storage",
                     fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.5f),
                     textAlign = TextAlign.Center,
@@ -988,10 +999,16 @@ fun LoginGateScreen(
                     }
 
                     Text(
-                        text = if (isId)
-                            "Masukkan alamat email Anda untuk menerima tautan reset kata sandi dari Firebase Authentication."
-                        else
-                            "Enter your email to receive a password reset link from Firebase Authentication.",
+                        text = when (activeBackendTier) {
+                            BackendTier.ENTERPRISE_FIREBASE -> if (isId)
+                                "Masukkan alamat email Anda untuk menerima tautan reset kata sandi dari Firebase Authentication."
+                            else
+                                "Enter your email to receive a password reset link from Firebase Authentication."
+                            else -> if (isId)
+                                "Pada jalur ini, reset kata sandi dikelola langsung oleh Admin Workspace Anda."
+                            else
+                                "On this server tier, password resets are managed directly by your Workspace Admin."
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

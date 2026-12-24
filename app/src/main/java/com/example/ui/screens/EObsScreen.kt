@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -433,21 +434,29 @@ fun EObsScreen(
 
     selectedObsForDetail?.let { obs ->
         val latestObs = observations.find { it.observationId == obs.observationId } ?: obs
-        EObsDetailDialog(
-            language = language,
-            gatewayConfig = gatewayConfig,
-            eobsToken = eobsToken,
-            observation = latestObs,
-            currentUserName = currentUserName.ifBlank { eobsUser?.name.orEmpty() },
-            isSubmitting = isSubmitting,
-            onDismiss = { selectedObsForDetail = null },
-            onUpdateAction = { newStatus, notes, rating, captured ->
-                onUpdateObservationAction(latestObs, newStatus, notes, rating, captured) {
-                    selectedObsForDetail = null
-                }
-            },
-            onSendReminder = { onSendReminder(latestObs.observationId) }
-        )
+        Dialog(
+            onDismissRequest = { selectedObsForDetail = null },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            EObsDetailScreen(
+                language = language,
+                gatewayConfig = gatewayConfig,
+                eobsToken = eobsToken,
+                observation = latestObs,
+                currentUserName = currentUserName.ifBlank { eobsUser?.name.orEmpty() },
+                isSubmitting = isSubmitting,
+                onDismiss = { selectedObsForDetail = null },
+                onUpdateAction = { newStatus, notes, rating, captured ->
+                    onUpdateObservationAction(latestObs, newStatus, notes, rating, captured) {
+                        selectedObsForDetail = null
+                    }
+                },
+                onSendReminder = { onSendReminder(latestObs.observationId) }
+            )
+        }
     }
 }
 
@@ -1337,6 +1346,14 @@ internal fun EObsObservationCard(
     val findingBadge = remember(obs.typeOfFinding) {
         findingTypeBadgeInfo(obs.typeOfFinding)
     }
+    val sevRingColor = remember(obs.findingSeverity, obs.typeOfFinding) {
+        severityColor(obs.findingSeverity, obs.typeOfFinding)
+    }
+    val statusIcon = when {
+        obs.status.equals("Closed", true) -> Icons.Outlined.CheckCircle
+        obs.status.equals("In Progress", true) -> Icons.Default.Schedule
+        else -> Icons.Outlined.ErrorOutline
+    }
     val latestUpdate = remember(obs.correctiveAction, obs.status) {
         extractEObsLatestUpdate(obs.correctiveAction, obs.status)
     }
@@ -1369,7 +1386,7 @@ internal fun EObsObservationCard(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Top Row: Source Badge (optional) + Category Pill + Flags on Left, Rating & Status on Right
+                // Top Row: Category + Flags on Left, Rating & Circular Severity-Ring Status Icon on Right
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1381,37 +1398,24 @@ internal fun EObsObservationCard(
                         modifier = Modifier.weight(1f).padding(end = 6.dp)
                     ) {
                         if (showSourceBadge) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = BrandEmerald.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, BrandEmerald.copy(alpha = 0.35f))
-                            ) {
-                                Text(
-                                    text = "e.Obs",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = BrandEmerald,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.weight(1f, fill = false)
-                        ) {
                             Text(
-                                text = obs.typeOfHazard.ifBlank { obs.observationId },
+                                text = "e.Obs",
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = BrandEmerald,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                softWrap = false
                             )
                         }
+                        Text(
+                            text = obs.typeOfHazard.ifBlank { obs.observationId },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         if (obs.entryFlag == "LATE_ENTRY") {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -1448,41 +1452,30 @@ internal fun EObsObservationCard(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (obs.rating > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = AmberGold.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.4f))
-                            ) {
-                                Text(
-                                    text = "★ ${obs.rating}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = AmberGold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        if (obs.status.equals("Closed", true)) {
-                            Icon(
-                                imageVector = Icons.Outlined.CheckCircle,
-                                contentDescription = "Closed",
-                                tint = BrandEmerald,
-                                modifier = Modifier.size(19.dp)
+                            Text(
+                                text = "★ ${obs.rating}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AmberGold,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = statusColor.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = obs.status,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = statusColor,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = statusColor.copy(alpha = 0.08f),
+                            border = BorderStroke(2.2.dp, sevRingColor),
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = statusIcon,
+                                    contentDescription = obs.status,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
@@ -1578,7 +1571,7 @@ internal fun EObsObservationCard(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                // Footer Metadata Row: By • [UA/UC/SA/SC/NM] • Severity • To + Contractor • Date
+                // Footer Metadata Row: By • Bare UA/UC/SA/SC/NM Code (no capsule) • To + Contractor • Date
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1594,46 +1587,15 @@ internal fun EObsObservationCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = findingBadge.color.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, findingBadge.color.copy(alpha = 0.35f)),
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = findingBadge.code,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = findingBadge.color,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (obs.findingSeverity.isNotBlank()) {
-                            val sevBadgeColor = severityColor(obs.findingSeverity, obs.typeOfFinding)
-                            val sevBadgeLabel = if (
-                                EObsMasterSettings.isPositiveFindingType(obs.typeOfFinding) ||
-                                obs.findingSeverity.contains("positive", ignoreCase = true)
-                            ) {
-                                "Safe"
-                            } else {
-                                obs.findingSeverity
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = sevBadgeColor.copy(alpha = 0.16f),
-                                modifier = Modifier.padding(end = 4.dp)
-                            ) {
-                                Text(
-                                    text = sevBadgeLabel,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (obs.findingSeverity.equals("Minor", true)) Color(0xFFB45309) else sevBadgeColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = findingBadge.code,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = findingBadge.color,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
                         if (obs.assignedTo.isNotBlank()) {
                             val cleanAssignee = obs.assignedTo.substringBefore(" (").substringBefore(" - ").trim()
                             Text(
@@ -1679,7 +1641,7 @@ fun EObsNewObservationForm(
     userList: List<EObsUser>,
     isAiLoading: Boolean,
     isSubmitting: Boolean,
-    isDemoMode: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") isDemoMode: Boolean = false,
     onRequestAiAssist: (description: String, contractor: String, location: String, onResult: (EObsAiAssistResult) -> Unit) -> Unit,
     onSubmit: (
         contractor: String,
@@ -2453,7 +2415,8 @@ fun EObsNewObservationForm(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = AppStrings.get("photo_evidence_title", language).uppercase(),
+                            text = AppStrings.get("photo_evidence_title", language).uppercase() +
+                                if (isId) " (OPSIONAL)" else " (OPTIONAL)",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.6.sp,
@@ -2572,12 +2535,28 @@ fun EObsNewObservationForm(
                                         color = BrandEmerald
                                     )
                                 }
-                                Text(
-                                    text = if (isId) "Ambil Ulang" else "Retake",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = BrandEmerald
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isId) "Ambil Ulang" else "Retake",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BrandEmerald
+                                    )
+                                    Surface(
+                                        onClick = { capturedEvidence = null },
+                                        color = Color.Transparent
+                                    ) {
+                                        Text(
+                                            text = if (isId) "Hapus" else "Remove",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = DangerRed
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2585,7 +2564,7 @@ fun EObsNewObservationForm(
             }
         }
 
-        // Submit CTA Button
+        // Submit CTA Button (Photo evidence is optional)
         Button(
             onClick = {
                 onSubmit(
@@ -2605,7 +2584,6 @@ fun EObsNewObservationForm(
                 )
             },
             enabled = !isSubmitting &&
-                (isDemoMode || capturedEvidence != null) &&
                 contractor.isNotBlank() &&
                 location.isNotBlank() &&
                 description.isNotBlank() &&
@@ -3095,7 +3073,7 @@ private fun EObsGatewayConfigDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun EObsDetailDialog(
+fun EObsDetailScreen(
     language: AppLanguage,
     gatewayConfig: EObsGatewayConfig,
     eobsToken: String,
@@ -3106,6 +3084,8 @@ internal fun EObsDetailDialog(
     onUpdateAction: (newStatus: String, notes: String, rating: Int, capturedEvidence: CapturedEvidenceResult?) -> Unit,
     onSendReminder: () -> Unit
 ) {
+    BackHandler(onBack = onDismiss)
+
     val context = LocalContext.current
     val isId = language == AppLanguage.ID
     var activeActionMode by remember { mutableStateOf<String?>(null) } // null, "IN_PROGRESS", "CLOSE", "REOPEN"
@@ -3161,15 +3141,9 @@ internal fun EObsDetailDialog(
         )
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
             topBar = {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
@@ -3972,7 +3946,6 @@ internal fun EObsDetailDialog(
                 }
             }
         }
-    }
 
     // Follow-Up Action Bottom Sheet (HTML #actionModal parity)
     if (activeActionMode != null) {

@@ -40,28 +40,27 @@ Dalam industri berisiko tinggi (*Oil & Gas, Petrochemical, Mining, Heavy Constru
 
 ## 3. Product Scope & Functional Requirements
 
-### Module 1: Enterprise Gateway, Splash & Identity (`HsseSplashScreen` & `LoginGateScreen`)
+### Module 1: Enterprise Gateway, 3-Tier Onboarding & Identity (`HsseSplashScreen`, `GetStartedScreen`, `LoginGateScreen`)
 - **FR-1.1**: Splash screen bersih (`HsseSplashScreen`) dengan logo helm hijau `#059669` + setengah roda gigi `#262626` berputar 360° tanpa progress bar, branding `HSSE.Tech`, dan footer `© 2025 HSSE.Tech • Version 1.1`.
-- **FR-1.2**: Autentikasi via Firebase Auth (`lowerzakum-482af`) dan/atau Google Apps Script `user` sheet (wajib kata sandi), ditambah 3 **Akun Dummy 1-Tap** (`inspector@hsse.demo`, `pic@hsse.demo`, `admin@hsse.demo`) untuk pengujian alur lokal sebelum terhubung ke server produksi.
-- **FR-1.3**: Pengaturan URL database/gateway wajib menggunakan **HTTPS** (`https://`), dengan Admin Setup Lock SHA-256 (lockout 30 detik setelah 5x gagal) dan sinkronisasi global `system/config`.
-- **FR-1.4**: Pengalih bahasa pra-login (`ID 🇮🇩` / `EN 🇬🇧`).
+- **FR-1.2**: **3-Tier Portal Progresif**: Default entry dimulai dari **Starter GAS** (< 50 user via tab `user` Google Sheets tanpa menyentuh Firebase), disertai panduan upgrade ke **Cloudflare SaaS** (> 50 user) atau **Firebase** (skala enterprise). Aplikasi **tidak** melakukan auto-default ke tenant enterprise sebelum user membuat atau bergabung dengan workspace sendiri.
+- **FR-1.3**: Pengaturan URL database/gateway wajib menggunakan **HTTPS** (`https://`), dengan Admin Setup Lock SHA-256 (lockout 30 detik setelah 5x gagal), isolasi tampilan Settings Cloud sesuai portal aktif, dan pengalih bahasa pra-login (`ID 🇮🇩` / `EN 🇬🇧`).
 
-### Module 2: Beranda, Navigasi Bersih & Workspace Management (`DashboardScreen` & `HsseSidebarDrawer`)
-- **FR-2.1**: Header ringkas (`☰ HSSE Tech` | Bell Notifikasi | Avatar Profil) dan Sidebar Drawer terpusat (`Verify Integrity`, `e.Obs Form`, `LSR Form`, `Modules`, `Cloud Sync & Gateway`, `Alerts`, Tema `System/Light/Dark`, Bahasa `ID/EN`, `GAS Guide`, `Support` WhatsApp direct, `About`, `Logout`).
-- **FR-2.2**: **3-Item Bottom Bar dengan Floating `+` CTA**: `ACTIVITY` (kiri), tombol `+` kontekstual Form **e.Obs / LSR** (tengah), dan `DASHBOARD` (kanan).
-- **FR-2.3**: Workspace Proyek Firestore aktif (`Lower Zakum Offshore Operations`), KPI terpadu, shortcut `Verify Integrity • SHA-256 Chain`, dan filter modul.
+### Module 2: Beranda, Navigasi Bersih & Profil User (`DashboardScreen`, `HsseSidebarDrawer`, `ProfileScreen`)
+- **FR-2.1**: Header ringkas (`☰` + judul layar aktif | Bell Notifikasi | Avatar Profil) dan Sidebar Drawer terpusat (**Kartu Profil User dengan foto bulat/inisial**, `Issues`, `Dashboard`, `Verify Integrity`, `Pengaturan`, `Panduan & Support` — **tanpa tombol logout di sidebar**).
+- **FR-2.2**: **3-Item Bottom Bar dengan Floating `+` CTA**: `ISSUES / ACTIVITY` (kiri), tombol `+` kontekstual Form **e.Obs / LSR** (tengah), dan `DASHBOARD` (kanan).
+- **FR-2.3**: Halaman Profil (`ProfileScreen`) menampilkan foto profil (bisa diubah via live CameraX & tersinkron `lh3`), Switch Account, dan Sign Out (tanpa kartu gelap Firebase Auth).
 
 ### Module 3: LSR Survey & Audit Engine (`SurveyView` & `SubmitConfirmationDialog`)
-- **FR-3.1**: Navigasi berurutan 42 aturan (7 modul IOGP 459 / OSHA) dengan *Quick-Jumper Matrix Strip* dan auto-save draf ke Room.
-- **FR-3.2**: Tombol jawaban tri-state ergonomis (`56dp`, single-line): **YA (Patuh)**, **TIDAK (Temuan)**, dan **N/A** + *haptic feedback* opsional.
-- **FR-3.3**: Skor kepatuhan real-time: `round((YES / (YES + NO)) * 100%)`.
+- **FR-3.1**: Wajib memilih **Area/Lokasi** dan **Perusahaan** lebih dulu; daftar dropdown **Assign PIC** otomatis terfilter hanya untuk personil perusahaan terpilih (`filterRosterByCompany`).
+- **FR-3.2**: Navigasi berurutan 42 aturan (7 modul IOGP 459 / OSHA) dengan *Quick-Jumper Matrix Strip*, tombol jawaban ergonomis `56dp` (`YA`, `TIDAK`, `N/A`), **lampiran foto CameraX opsional** saat jawaban `NO`, dan auto-save draf ke Room.
+- **FR-3.3**: Skor kepatuhan real-time: `round((YES / (YES + NO)) * 100%)` (kepatuhan `YES` terhitung di Dashboard KPI).
 - **FR-3.4**: `SubmitConfirmationDialog` menjalankan cek GPS langsung (`LocationGuard`)—memblokir submit jika GPS mati atau terdeteksi Mock GPS—serta menyediakan toggle **`Late Entry Mode`** (`incident_date` + `late_entry_reason`) tanpa mengubah `captured_at`.
 
-### Module 4: Unified Activity Feed, `e.Obs` & Findings (`UnifiedActivityScreen`, `EObsScreen`, `FindingsScreen`, `FindingDetailScreen`)
-- **FR-4.1**: **Unified Activity Feed** menggabungkan temuan LSR dan observasi `e.Obs` dalam 1 feed berbadge asal (`LSR` / `e.Obs`), lengkap dengan tombol sirkular **Refresh** & **Filter**, pill status, *75% infinite scroll cursor pagination*, dan *Sleek Search*.
-- **FR-4.2**: **Formulir `e.Obs` & Dual-Gateway**: Mendukung pemilihan **Cloudflare SaaS Gateway** atau **Own GAS (HTTPS `/exec`)**, **AI HSE Assist**, filter ketat *Assign To* per perusahaan kontraktor, kolom **`Captured At (Locked Device Clock)`** *read-only*, **`Late Entry Mode`**, dan **CameraX Vault** (tanpa picker tanggal manual & tanpa galeri).
-- **FR-4.3**: **Siklus Hidup Append-Only & Segregation of Duties (SoD)**: `OPEN` -> `ACTION_SUBMITTED / IN_REVIEW` -> `CLOSED` / `REOPENED` + rating 1–5 bintang. Seluruh fitur hapus (`DELETE`) ditiadakan; header detail menampilkan badge `APPEND-ONLY` dan kartu `CRYPTOGRAPHIC AUDIT PROOF`. PIC dilarang menutup temuannya sendiri (ditegakkan di UI dan `firestore.rules`).
-- **FR-4.4**: **Komunikasi Langsung & Ekspor**: Chat (`COMMENT`) & pengingat (`REMINDER_PING`) lintas pengguna via Firestore/FCM, serta ekspor PDF A4 & CSV (dilindungi anti-formula injection).
+### Module 4: Unified Issues Feed, Clean Card & Dropdown Filters (`UnifiedActivityScreen`, `EObsScreen`, `FindingsScreen`, `ActivityFilterSheet`)
+- **FR-4.1**: **Unified Issues Feed** hanya menampilkan isu negatif (`UA`/`UC`/`NM` + temuan LSR `NO`; observasi positif `SA`/`SC` & LSR `YES` dihitung ke Dashboard KPI), dilengkapi tombol sirkular **Refresh** & **Filter**, pill status, kode tipe **tanpa kapsul**, serta **ikon status di dalam cincin melingkar berwarna severity** (*Minor* kuning, *Major* oranye, *Serious* merah, *Safe* hijau).
+- **FR-4.2**: **Dropdown Filter Sheet & Date Picker**: Filter sheet Activity & Dashboard memakai `SleekDropdownField` (Scope, Status, Custom Date Range satu baris, User, LSR Type, Company, Location).
+- **FR-4.3**: **Formulir `e.Obs`**: Foto bersifat **opsional** (via CameraX Vault bila dilampirkan) dan seluruh URL foto cloud (`e.Obs`, `LSR`, & profil) dinormalisasi ke `https://lh3.googleusercontent.com/d/<FILE_ID>` (`lh3`).
+- **FR-4.4**: **Siklus Hidup Append-Only & Segregation of Duties (SoD)**: `Open` (hanya Assigned PIC bisa `Take Action` -> `In Progress`) -> `In Progress` (hanya Pembuat bisa `Confirm & Close` + rating 1–5 bintang atau `Reopen`). Seluruh fitur hapus (`DELETE`) ditiadakan; komunikasi langsung (`COMMENT` / `REMINDER_PING`) & ekspor PDF/CSV tersedia.
 
 ### Module 5: Anti-Manipulation, Cryptographic Vault & Integrity Verification *(Lapis Keamanan Inti)*
 - **FR-5.1 — Live CameraX Vault Only (`CameraXCaptureDialog`)**: Semua pengambilan foto bukti (LSR & `e.Obs`) wajib melalui kamera langsung CameraX dalam aplikasi. Unggah galeri dan kamera eksternal dilarang dan dihapus.
